@@ -126,6 +126,44 @@ services:
       - telemetry-server
     restart: unless-stopped
 
+  rust-analytics:
+    build:
+      context: ./rust-gateway
+      dockerfile: Dockerfile
+    container_name: aeropulse-rust-analytics
+    environment:
+      RUST_HTTP_ADDR: "0.0.0.0:8081"
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-aeropulse}:${POSTGRES_PASSWORD:-aeropulse}@timescaledb:5432/${POSTGRES_DB:-aeropulse}
+      NATS_URL: nats://nats:4222
+      NATS_SUBJECT: ${NATS_SUBJECT:-telemetry.drones.>}
+    ports:
+      - "8081:8081"
+    depends_on:
+      nats:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aeropulse-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      telemetry-server:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   nats_data:
   timescaledb_data:

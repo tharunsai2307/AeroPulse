@@ -14,16 +14,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const AlertTypeLowBattery = "LOW_BATTERY"
+const (
+	AlertTypeLowBattery         = "LOW_BATTERY"
+	AlertTypeDroneOffline       = "DRONE_OFFLINE"
+	AlertTypeConnectionRestored = "CONNECTION_RESTORED"
+	AlertTypeTelemetryAnomaly   = "TELEMETRY_ANOMALY"
+)
 
-// Alert represents a persisted low-battery alert record.
+// Alert represents a persisted operational alert record.
 type Alert struct {
-	ID          int64     `json:"id"`
-	DroneID     string    `json:"drone_id"`
-	FlightID    string    `json:"flight_id"`
-	AlertType   string    `json:"alert_type"`
-	BatteryPct  float64   `json:"battery_pct"`
-	TriggeredAt time.Time `json:"triggered_at"`
+	ID             int64      `json:"id"`
+	DroneID        string     `json:"drone_id"`
+	FlightID       string     `json:"flight_id"`
+	AlertType      string     `json:"alert_type"`
+	Severity       string     `json:"severity"`
+	Message        string     `json:"message"`
+	BatteryPct     float64    `json:"battery_pct"`
+	TriggeredAt    time.Time  `json:"triggered_at"`
+	Acknowledged   bool       `json:"acknowledged"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
 }
 
 // Manager evaluates low-battery conditions and deduplicates alerts per flight in PostgreSQL.
@@ -66,12 +75,13 @@ func (m *Manager) Evaluate(ctx context.Context, pkt telemetry.Packet, flightID s
 	}
 
 	var insertedID int64
+	msg := fmt.Sprintf("Battery dropped to %.1f%% during %s", pkt.BatteryPct, pkt.FlightMode)
 	err := m.pool.QueryRow(ctx, `
-		INSERT INTO low_battery_alerts (drone_id, flight_id, alert_type, battery_pct, triggered_at)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO low_battery_alerts (drone_id, flight_id, alert_type, severity, message, battery_pct, triggered_at)
+		VALUES ($1, $2, $3, 'CRITICAL', $4, $5, $6)
 		ON CONFLICT (drone_id, flight_id, alert_type) DO NOTHING
 		RETURNING id
-	`, pkt.DroneID, flightID, AlertTypeLowBattery, pkt.BatteryPct, pkt.EventTime()).Scan(&insertedID)
+	`, pkt.DroneID, flightID, AlertTypeLowBattery, msg, pkt.BatteryPct, pkt.EventTime()).Scan(&insertedID)
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -125,7 +135,7 @@ func (m *Manager) ListAlerts(ctx context.Context, droneID string, limit, offset 
 			return nil, 0, fmt.Errorf("count alerts: %w", err)
 		}
 		rows, err = m.pool.Query(ctx, `
-			SELECT id, drone_id, flight_id, alert_type, battery_pct, triggered_at
+			SELECT id, drone_id, flight_id, alert_type, severity, message, battery_pct, triggered_at, acknowledged, acknowledged_at
 			FROM low_battery_alerts
 			WHERE drone_id = $1
 			ORDER BY triggered_at DESC
@@ -137,7 +147,7 @@ func (m *Manager) ListAlerts(ctx context.Context, droneID string, limit, offset 
 			return nil, 0, fmt.Errorf("count alerts: %w", err)
 		}
 		rows, err = m.pool.Query(ctx, `
-			SELECT id, drone_id, flight_id, alert_type, battery_pct, triggered_at
+			SELECT id, drone_id, flight_id, alert_type, severity, message, battery_pct, triggered_at, acknowledged, acknowledged_at
 			FROM low_battery_alerts
 			ORDER BY triggered_at DESC
 			LIMIT $1 OFFSET $2
@@ -151,7 +161,10 @@ func (m *Manager) ListAlerts(ctx context.Context, droneID string, limit, offset 
 	alertsList := make([]Alert, 0, limit)
 	for rows.Next() {
 		var a Alert
-		if err := rows.Scan(&a.ID, &a.DroneID, &a.FlightID, &a.AlertType, &a.BatteryPct, &a.TriggeredAt); err != nil {
+		if err := rows.Scan(
+			&a.ID, &a.DroneID, &a.FlightID, &a.AlertType, &a.Severity,
+			&a.Message, &a.BatteryPct, &a.TriggeredAt, &a.Acknowledged, &a.AcknowledgedAt,
+		); err != nil {
 			return nil, 0, fmt.Errorf("scan alert: %w", err)
 		}
 		alertsList = append(alertsList, a)
@@ -161,4 +174,22 @@ func (m *Manager) ListAlerts(ctx context.Context, droneID string, limit, offset 
 	}
 
 	return alertsList, total, nil
+}
+
+// AcknowledgeAlert marks an alert as acknowledged in PostgreSQL.
+func (m *Manager) AcknowledgeAlert(ctx context.Context, id int64) (Alert, error) {
+	var a Alert
+	err := m.pool.QueryRow(ctx, `
+		UPDATE low_battery_alerts
+		SET acknowledged = TRUE, acknowledged_at = NOW()
+		WHERE id = $1
+		RETURNING id, drone_id, flight_id, alert_type, severity, message, battery_pct, triggered_at, acknowledged, acknowledged_at
+	`, id).Scan(
+		&a.ID, &a.DroneID, &a.FlightID, &a.AlertType, &a.Severity,
+		&a.Message, &a.BatteryPct, &a.TriggeredAt, &a.Acknowledged, &a.AcknowledgedAt,
+	)
+	if err != nil {
+		return Alert{}, err
+	}
+	return a, nil
 }

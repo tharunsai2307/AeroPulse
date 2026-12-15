@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -11,6 +12,8 @@ import (
 	"github.com/aeropulse/drone-telemetry-engine/internal/alerts"
 	"github.com/aeropulse/drone-telemetry-engine/internal/livestate"
 	"github.com/aeropulse/drone-telemetry-engine/internal/storage"
+	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -44,18 +47,38 @@ func NewServer(
 		mux:       http.NewServeMux(),
 	}
 
+	s.mux.HandleFunc("GET /api/v1/drones", s.handleAllDrones)
 	s.mux.HandleFunc("GET /api/v1/drones/active", s.handleActiveDrones)
 	s.mux.HandleFunc("GET /api/v1/drones/{id}/flight-path", s.handleFlightPath)
 	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
+	s.mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.handleAckAlert)
+	s.mux.HandleFunc("GET /ws/telemetry", s.handleTelemetryWS)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.Handle("GET /metrics", promhttp.Handler())
 
 	return s
 }
 
-// Handler returns the root http.Handler.
+// Handler returns the root http.Handler wrapped with CORS headers.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleAllDrones(w http.ResponseWriter, _ *http.Request) {
+	drones := s.liveState.AllDrones()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count":  len(drones),
+		"drones": drones,
+	})
 }
 
 func (s *Server) handleActiveDrones(w http.ResponseWriter, _ *http.Request) {
@@ -164,6 +187,84 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		"offset": offset,
 		"alerts": list,
 	})
+}
+
+func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
+	idStr := r.PathValue("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid alert id")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	alert, err := s.alerts.AcknowledgeAlert(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "alert not found")
+			return
+		}
+		s.logger.Error("acknowledge alert failed", slog.Int64("id", id), slog.String("error", err.Error()))
+		writeError(w, http.StatusInternalServerError, "failed to acknowledge alert")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, alert)
+}
+
+var wsUpgrader = websocket.Upgrader{
+	CheckOrigin: func(_ *http.Request) bool { return true },
+}
+
+func (s *Server) handleTelemetryWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	// Send initial snapshot immediately.
+	sendSnapshot := func() error {
+		drones := s.liveState.AllDrones()
+		return conn.WriteJSON(map[string]any{
+			"type":      "fleet_snapshot",
+			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+			"count":     len(drones),
+			"drones":    drones,
+		})
+	}
+
+	if err := sendSnapshot(); err != nil {
+		return
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if err := sendSnapshot(); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

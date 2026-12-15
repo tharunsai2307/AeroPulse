@@ -1,6 +1,9 @@
 # Binaries and build artifacts
 /bin/
 /dist/
+node_modules/
+frontend/dist/
+target/
 *.exe
 *.out
 *.test

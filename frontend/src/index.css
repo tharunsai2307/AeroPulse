@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #060911;
+    color: #e2e8f0;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a101d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e2b45;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2e4066;
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(10, 16, 29, 0.75) !important;
+  color: #64748b !important;
+  font-size: 10px !important;
+}
+
+.maplibregl-popup-content {
+  background: #0f1729 !important;
+  border: 1px solid #1e2b45 !important;
+  color: #e2e8f0 !important;
+  padding: 10px 12px !important;
+  border-radius: 6px !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: #1e2b45 !important;
+}

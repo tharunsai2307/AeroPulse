@@ -99,14 +99,15 @@ echo [OK] Aeropulse telemetry-server is healthy!
 
 :open_urls
 echo.
-echo [3/3] Opening Aeropulse endpoints in your default browser...
-start "" "http://localhost:8080/api/v1/drones/active"
+echo [3/3] Opening AeroPulse Web Platform in your default browser...
+start "" "http://localhost:3000"
 start "" "http://localhost:9090"
 
 echo.
 echo Stack is running! Useful endpoints:
-echo   Active Drones : http://localhost:8080/api/v1/drones/active
-echo   Low-Bat Alerts: http://localhost:8080/api/v1/alerts
+echo   AeroPulse UI  : http://localhost:3000
+echo   Go API Server : http://localhost:8080/api/v1/drones/active
+echo   Rust Analytics: http://localhost:8081/api/v1/analytics/summary
 echo   Health Check  : http://localhost:8080/health
 echo   Metrics       : http://localhost:8080/metrics
 echo   Prometheus UI : http://localhost:9090

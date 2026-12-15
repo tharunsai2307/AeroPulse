@@ -25,13 +25,17 @@ CREATE INDEX IF NOT EXISTS idx_drone_telemetry_ts_desc
     ON drone_telemetry (ts DESC);
 
 CREATE TABLE IF NOT EXISTS low_battery_alerts (
-    id           BIGSERIAL PRIMARY KEY,
-    drone_id     TEXT NOT NULL,
-    flight_id    TEXT NOT NULL,
-    alert_type   TEXT NOT NULL,
-    battery_pct  DOUBLE PRECISION NOT NULL,
-    triggered_at TIMESTAMPTZ NOT NULL,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    id              BIGSERIAL PRIMARY KEY,
+    drone_id        TEXT NOT NULL,
+    flight_id       TEXT NOT NULL,
+    alert_type      TEXT NOT NULL,
+    severity        TEXT NOT NULL DEFAULT 'CRITICAL',
+    message         TEXT NOT NULL DEFAULT '',
+    battery_pct     DOUBLE PRECISION NOT NULL,
+    triggered_at    TIMESTAMPTZ NOT NULL,
+    acknowledged    BOOLEAN NOT NULL DEFAULT FALSE,
+    acknowledged_at TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_low_battery_alert_per_flight UNIQUE (drone_id, flight_id, alert_type)
 );
 

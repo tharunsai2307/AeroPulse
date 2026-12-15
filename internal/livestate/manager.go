@@ -168,12 +168,25 @@ func (m *Manager) StartOfflineSweeper(ctx context.Context, interval time.Duratio
 
 // ActiveDrones returns a sorted snapshot of all currently ACTIVE drones.
 func (m *Manager) ActiveDrones() []DroneState {
+	return m.filterDrones(func(st *DroneState) bool {
+		return st.Status == StatusActive
+	})
+}
+
+// AllDrones returns a sorted snapshot of all registered drones (ACTIVE and OFFLINE).
+func (m *Manager) AllDrones() []DroneState {
+	return m.filterDrones(func(_ *DroneState) bool {
+		return true
+	})
+}
+
+func (m *Manager) filterDrones(pred func(*DroneState) bool) []DroneState {
 	result := make([]DroneState, 0, 128)
 	for i := range m.shards {
 		sh := &m.shards[i]
 		sh.mu.RLock()
 		for _, st := range sh.drones {
-			if st.Status == StatusActive {
+			if pred(st) {
 				result = append(result, *st)
 			}
 		}
