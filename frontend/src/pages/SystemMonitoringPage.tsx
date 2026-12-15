@@ -159,7 +159,13 @@ export function SystemMonitoringPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
+          <div className="text-[10px] uppercase text-slate-400">Go Ingestion</div>
+          <div className="mt-1 text-sm font-semibold text-emerald-400">
+            {health?.status ?? 'unknown'}
+          </div>
+        </div>
         <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
           <div className="text-[10px] uppercase text-slate-400">NATS JetStream</div>
           <div className="mt-1 text-sm font-semibold text-emerald-400">{health?.dependencies.nats ?? 'unknown'}</div>
@@ -169,6 +175,10 @@ export function SystemMonitoringPage() {
           <div className="mt-1 text-sm font-semibold text-emerald-400">
             {health?.dependencies.timescaledb ?? 'unknown'}
           </div>
+        </div>
+        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
+          <div className="text-[10px] uppercase text-slate-400">Frontend UI</div>
+          <div className="mt-1 text-sm font-semibold text-emerald-400">ok</div>
         </div>
         <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
           <div className="text-[10px] uppercase text-slate-400">Consumer Errors</div>

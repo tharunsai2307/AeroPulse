@@ -240,10 +240,13 @@ export async function fetchEnvironment(signal?: AbortSignal): Promise<Environmen
   return fetchJson<EnvironmentState>('/api/v1/environment', { signal });
 }
 
-export async function setEnvironmentPreset(preset: string): Promise<EnvironmentState> {
+export async function setEnvironmentPreset(
+  payload: string | Partial<EnvironmentState>,
+): Promise<EnvironmentState> {
+  const body = typeof payload === 'string' ? { preset: payload } : payload;
   return fetchJson<EnvironmentState>('/api/v1/environment', {
     method: 'POST',
-    body: JSON.stringify({ preset }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -251,5 +254,15 @@ export async function injectFault(drone_id: string, fault_type: string): Promise
   await fetchJson('/api/v1/simulations/fault', {
     method: 'POST',
     body: JSON.stringify({ drone_id, fault_type }),
+  });
+}
+
+export async function controlSimulation(
+  action: 'PAUSE' | 'RESUME' | 'RESET' | 'SPEED',
+  speed?: number,
+): Promise<void> {
+  await fetchJson('/api/v1/simulations/control', {
+    method: 'POST',
+    body: JSON.stringify({ action, speed }),
   });
 }

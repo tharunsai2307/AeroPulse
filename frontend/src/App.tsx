@@ -3,14 +3,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useFleetStream } from './hooks/useFleetStream';
 import { AppLayout } from './layouts/AppLayout';
 import { AlertsCenterPage } from './pages/AlertsCenterPage';
+import { CommandCenterPage } from './pages/CommandCenterPage';
 import { DroneDetailsPage } from './pages/DroneDetailsPage';
-import { DroneRegistryPage } from './pages/DroneRegistryPage';
-import { FlightHistoryPage } from './pages/FlightHistoryPage';
-import { LiveFleetPage } from './pages/LiveFleetPage';
+import { FleetIntelligencePage } from './pages/FleetIntelligencePage';
+import { FlightAnalyticsPage } from './pages/FlightAnalyticsPage';
+import { LiveTelemetryPage } from './pages/LiveTelemetryPage';
 import { LoginPage } from './pages/LoginPage';
-import { MissionsSimPage } from './pages/MissionsSimPage';
-import { OverviewPage } from './pages/OverviewPage';
+import { MissionControlPage } from './pages/MissionControlPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SimulationLabPage } from './pages/SimulationLabPage';
 import { SystemMonitoringPage } from './pages/SystemMonitoringPage';
 import { useAppStore } from './stores/appStore';
 
@@ -41,16 +43,17 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route element={<ProtectedAppShell />}>
-            <Route path="/" element={<OverviewPage />} />
-            <Route path="/fleet" element={<LiveFleetPage />} />
-            <Route path="/registry" element={<DroneRegistryPage />} />
-            <Route path="/missions" element={<MissionsSimPage />} />
-            <Route path="/drones/:id" element={<DroneDetailsPage />} />
-            <Route path="/history" element={<FlightHistoryPage />} />
+            <Route path="/" element={<CommandCenterPage />} />
+            <Route path="/fleet-intelligence" element={<FleetIntelligencePage />} />
+            <Route path="/missions" element={<MissionControlPage />} />
+            <Route path="/telemetry" element={<LiveTelemetryPage />} />
             <Route path="/alerts" element={<AlertsCenterPage />} />
+            <Route path="/analytics" element={<FlightAnalyticsPage />} />
+            <Route path="/sim-lab" element={<SimulationLabPage />} />
             <Route path="/monitoring" element={<SystemMonitoringPage />} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="/drones/:id" element={<DroneDetailsPage />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
       </BrowserRouter>

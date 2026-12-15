@@ -34,6 +34,12 @@ type FaultCommand struct {
 	FaultType string `json:"fault_type"`
 }
 
+// SimControlCommand controls global simulator playback (pause, resume, reset, speed).
+type SimControlCommand struct {
+	Action string  `json:"action"` // "PAUSE", "RESUME", "RESET", "SPEED"
+	Speed  float64 `json:"speed,omitempty"`
+}
+
 // SimEventMessage is published to NATS when a simulation fault or lifecycle event occurs.
 type SimEventMessage struct {
 	DroneID     string    `json:"drone_id"`
@@ -62,6 +68,10 @@ type Fleet struct {
 	envMu sync.RWMutex
 	env   Environment
 
+	paused   atomic.Bool
+	speedMul atomic.Int64 // stored as speed * 100 (e.g. 100 = 1.0x)
+	resetSeq atomic.Int64
+
 	ctrlMu      sync.RWMutex
 	faultChans  map[string]chan FaultCommand
 	missionChs  map[string]chan MissionPlan
@@ -69,7 +79,7 @@ type Fleet struct {
 
 // NewFleet creates a new scenario-driven drone fleet simulator.
 func NewFleet(cfg config.SimulatorConfig, nc *nats.Conn, js jetstream.JetStream, logger *slog.Logger) *Fleet {
-	return &Fleet{
+	f := &Fleet{
 		cfg:        cfg,
 		nc:         nc,
 		js:         js,
@@ -78,6 +88,8 @@ func NewFleet(cfg config.SimulatorConfig, nc *nats.Conn, js jetstream.JetStream,
 		faultChans: make(map[string]chan FaultCommand, cfg.DroneCount),
 		missionChs: make(map[string]chan MissionPlan, cfg.DroneCount),
 	}
+	f.speedMul.Store(100)
+	return f
 }
 
 // Stats returns a pointer to the atomic simulator statistics.
@@ -211,6 +223,37 @@ func (f *Fleet) subscribeControlSubjects(ctx context.Context) {
 			_ = subMission.Unsubscribe()
 		}()
 	}
+
+	subCtrl, err := nc.Subscribe("aeropulse.sim.control", func(msg *nats.Msg) {
+		var ctrl SimControlCommand
+		if err := json.Unmarshal(msg.Data, &ctrl); err != nil {
+			return
+		}
+		switch ctrl.Action {
+		case "PAUSE":
+			f.paused.Store(true)
+			f.emitEvent("fleet", "SIM_PAUSED", "INFO", "Simulation paused by operator", "PAUSED")
+		case "RESUME":
+			f.paused.Store(false)
+			f.emitEvent("fleet", "SIM_RESUMED", "INFO", "Simulation resumed by operator", "RESUMED")
+		case "RESET":
+			f.paused.Store(false)
+			f.speedMul.Store(100)
+			f.resetSeq.Add(1)
+			f.emitEvent("fleet", "SIM_RESET", "INFO", "Simulation fleet state reset to nominal", "RESET")
+		case "SPEED":
+			if ctrl.Speed >= 0.25 && ctrl.Speed <= 4.0 {
+				f.speedMul.Store(int64(ctrl.Speed * 100))
+				f.emitEvent("fleet", "SIM_SPEED", "INFO", fmt.Sprintf("Simulation speed set to %.2fx", ctrl.Speed), "SPEED_UPDATED")
+			}
+		}
+	})
+	if err == nil {
+		go func() {
+			<-ctx.Done()
+			_ = subCtrl.Unsubscribe()
+		}()
+	}
 }
 
 func (f *Fleet) getEnv() Environment {
@@ -299,6 +342,7 @@ func (f *Fleet) runDrone(ctx context.Context, idx int) {
 
 	faultCh := f.faultChans[id]
 	missionCh := f.missionChs[id]
+	lastReset := f.resetSeq.Load()
 
 	f.stats.ActiveDrones.Add(1)
 	connected := true
@@ -371,7 +415,32 @@ func (f *Fleet) runDrone(ctx context.Context, idx int) {
 			}
 		}
 
-		f.advancePhysics(&state, rng, interval)
+		if curReset := f.resetSeq.Load(); curReset != lastReset {
+			lastReset = curReset
+			state.lat = homeLat
+			state.lon = homeLon
+			state.altitudeM = 0
+			state.velocityMPS = 0
+			state.batteryPct = 95.0
+			state.motorHealthPct = 100.0
+			state.sensorHealthPct = 100.0
+			state.gpsSignalPct = 98.0
+			state.networkSignalPct = 99.0
+			state.internalTempC = 24.0
+			state.flightState = telemetry.StateGrounded
+			state.stateTicks = 0
+		}
+
+		if f.paused.Load() {
+			continue
+		}
+
+		speedFactor := float64(f.speedMul.Load()) / 100.0
+		if speedFactor <= 0 {
+			speedFactor = 1.0
+		}
+		effectiveDT := time.Duration(float64(interval) * speedFactor)
+		f.advancePhysics(&state, rng, effectiveDT)
 
 		tsNS := time.Now().UTC().UnixNano()
 		if state.lastEventNS > 0 && f.cfg.OutOfOrderProb > 0 && rng.Float64() < f.cfg.OutOfOrderProb {

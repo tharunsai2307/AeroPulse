@@ -4,6 +4,12 @@ import type { AuthUser, DroneState, SystemMetricsSnapshot } from '../types/telem
 
 export type ConnectionMode = 'live-ws' | 'polling' | 'dev-simulator' | 'disconnected';
 
+export interface ToastItem {
+  id: string;
+  title: string;
+  kind: 'info' | 'success' | 'warning' | 'error';
+}
+
 interface AppSettings {
   apiBaseUrl: string;
   wsBaseUrl: string;
@@ -23,6 +29,8 @@ interface AppStoreState {
   globalSearch: string;
   selectedDroneId: string | null;
   metricsHistory: SystemMetricsSnapshot[];
+  sidebarCollapsed: boolean;
+  toasts: ToastItem[];
   settings: AppSettings;
 
   setAuth: (token: string, user: AuthUser) => void;
@@ -32,6 +40,9 @@ interface AppStoreState {
   setGlobalSearch: (q: string) => void;
   setSelectedDroneId: (id: string | null) => void;
   pushMetricsSnapshot: (snap: SystemMetricsSnapshot) => void;
+  toggleSidebar: () => void;
+  addToast: (title: string, kind?: ToastItem['kind']) => void;
+  dismissToast: (id: string) => void;
   updateSettings: (partial: Partial<AppSettings>) => void;
 }
 
@@ -52,6 +63,8 @@ export const useAppStore = create<AppStoreState>()(
       globalSearch: '',
       selectedDroneId: null,
       metricsHistory: [],
+      sidebarCollapsed: false,
+      toasts: [],
       settings: {
         apiBaseUrl: '',
         wsBaseUrl: defaultWsUrl,
@@ -95,6 +108,18 @@ export const useAppStore = create<AppStoreState>()(
             metricsHistory: next.length > 60 ? next.slice(next.length - 60) : next,
           };
         }),
+
+      toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
+
+      addToast: (title, kind = 'info') => {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        set((state) => ({ toasts: [...state.toasts.slice(-4), { id, title, kind }] }));
+        window.setTimeout(() => {
+          set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+        }, 4000);
+      },
+
+      dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
 
       updateSettings: (partial) =>
         set((state) => ({

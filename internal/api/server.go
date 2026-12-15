@@ -79,6 +79,7 @@ func NewServer(
 	s.mux.HandleFunc("GET /api/v1/environment", s.requireAuth(s.handleGetEnvironment))
 	s.mux.HandleFunc("POST /api/v1/environment", s.requireAuth(s.handleSetEnvironment))
 	s.mux.HandleFunc("POST /api/v1/simulations/fault", s.requireAuth(s.handleInjectFault))
+	s.mux.HandleFunc("POST /api/v1/simulations/control", s.requireAuth(s.handleSimControl))
 	s.mux.HandleFunc("GET /ws/telemetry", s.requireAuth(s.handleTelemetryWS))
 
 	return s
@@ -630,13 +631,45 @@ func (s *Server) handleGetEnvironment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetEnvironment(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Preset string `json:"preset"`
+		Preset              string   `json:"preset"`
+		WindSpeedMPS        *float64 `json:"wind_speed_mps"`
+		WindDirDeg          *float64 `json:"wind_dir_deg"`
+		RainIntensity       *float64 `json:"rain_intensity"`
+		VisibilityM         *float64 `json:"visibility_m"`
+		AmbientTempC        *float64 `json:"ambient_temp_c"`
+		GPSInterference     *float64 `json:"gps_interference"`
+		NetworkInterference *float64 `json:"network_interference"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 	env := simulator.PresetEnvironment(strings.ToUpper(body.Preset))
+	if body.WindSpeedMPS != nil {
+		env.WindSpeedMPS = *body.WindSpeedMPS
+		env.Preset = "CUSTOM"
+	}
+	if body.WindDirDeg != nil {
+		env.WindDirDeg = *body.WindDirDeg
+	}
+	if body.RainIntensity != nil {
+		env.RainIntensity = *body.RainIntensity
+		env.Preset = "CUSTOM"
+	}
+	if body.VisibilityM != nil {
+		env.VisibilityM = *body.VisibilityM
+	}
+	if body.AmbientTempC != nil {
+		env.AmbientTempC = *body.AmbientTempC
+	}
+	if body.GPSInterference != nil {
+		env.GPSInterference = *body.GPSInterference
+		env.Preset = "CUSTOM"
+	}
+	if body.NetworkInterference != nil {
+		env.NetworkInterference = *body.NetworkInterference
+		env.Preset = "CUSTOM"
+	}
 	if s.repo != nil && s.repo.Pool() != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
@@ -678,6 +711,25 @@ func (s *Server) handleInjectFault(w http.ResponseWriter, r *http.Request) {
 		"status":     "fault_dispatched",
 		"drone_id":   cmd.DroneID,
 		"fault_type": cmd.FaultType,
+	})
+}
+
+func (s *Server) handleSimControl(w http.ResponseWriter, r *http.Request) {
+	var cmd simulator.SimControlCommand
+	if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil || cmd.Action == "" {
+		writeError(w, http.StatusBadRequest, "action is required")
+		return
+	}
+	cmd.Action = strings.ToUpper(cmd.Action)
+	if s.natsConn != nil {
+		if raw, err := json.Marshal(cmd); err == nil {
+			_ = s.natsConn.Publish("aeropulse.sim.control", raw)
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status": "control_dispatched",
+		"action": cmd.Action,
+		"speed":  cmd.Speed,
 	})
 }
 
