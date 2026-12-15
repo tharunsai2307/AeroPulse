@@ -1,239 +1,151 @@
-# Aeropulse — Drone Telemetry Ingestion & Storage Engine
+# AeroPulse — Autonomous Drone Fleet Intelligence & Storage Engine
 
-A concurrent, production-oriented drone telemetry ingestion, live-state tracking, alerting, and time-series storage engine written in Go. Aeropulse simulates a fleet of 100 autonomous drones streaming flight telemetry at 10 Hz (1,000 messages/sec) over **NATS JetStream**, maintains sharded in-memory live state with automatic 10-second offline expiration, persists historical telemetry in **PostgreSQL / TimescaleDB** via batched `pgx.CopyFrom` bulk writes, and exposes a REST API with 1-second downsampled flight-path queries and Prometheus observability.
+**AeroPulse** is a concurrent, production-oriented autonomous drone fleet telemetry ingestion, live-state tracking, alerting, time-series storage, and operations control platform.
 
----
-
-## 1. Core Features
-
-- **100-Drone Concurrent Simulator (`cmd/simulator`)**: Spawns 100 independent virtual drone goroutines (10 Hz each, ~1,000 msg/s) with deterministic per-drone PRNGs, realistic `IDLE -> TAKEOFF -> MISSION -> RTL` flight cycles, transmission jitter, out-of-order timestamps, sudden battery drops (<15%), and mid-flight disconnects/reconnects.
-- **Decoupled NATS JetStream Transport**: Durable pull consumer (`AckExplicitPolicy`) buffers bursts on disk and decouples high-frequency drone streams from database write latency.
-- **Sharded In-Memory Live State (`internal/livestate`)**: 16-shard `sync.RWMutex` map tracks latest coordinates, battery, flight mode, event timestamp, and server `last_seen`. Rejects stale out-of-order overwrites and marks drones `OFFLINE` after 10 seconds of silence.
-- **Batched TimescaleDB Persistence (`internal/storage`)**: Bounded queue flushes batches (default 500 rows or 250 ms) using `pgx.CopyFrom` into a session-local `TEMP TABLE` followed by an idempotent `INSERT ... SELECT DISTINCT ON ... ON CONFLICT (drone_id, ts) DO NOTHING` into the `drone_telemetry` hypertable. JetStream messages are acknowledged **only after** transaction commit.
-- **Deduplicated Low-Battery Alerts (`internal/alerts`)**: Fires once per flight when `battery_pct < 15%`, enforced durably via PostgreSQL `UNIQUE (drone_id, flight_id, alert_type)` with an in-memory fast-path cache.
-- **REST API & Observability (`internal/api`, `internal/metrics`)**: Active fleet state, 1-second `time_bucket` flight-path downsampling, paginated alert history, dependency health checks, and Prometheus `/metrics`.
+It combines a high-throughput **Go** ingestion & simulation engine, **NATS JetStream** durable messaging, **TimescaleDB** (PostgreSQL 16 with 1-hour time chunks + 4-way `drone_id` hash sharding), **Redis** distributed caching & multi-replica state sync, an **Nginx** `least_conn` load balancer across replicated Go servers, a supporting **Rust / Axum** analytics gateway, **Prometheus** observability, and a **React + TypeScript + MapLibre GL + Apache ECharts** aerospace command-center UI.
 
 ---
 
-## 2. Architecture Diagram
+## Core Capabilities
+
+- **100-Drone Scenario-Driven Simulator (`cmd/simulator`)**
+  - Streams 10 Hz telemetry per drone (~1,000 msg/sec total) with deterministic per-drone PCG PRNGs.
+  - Enforces an **11-state flight lifecycle state machine** (`GROUNDED`, `PREFLIGHT_CHECK`, `TAKING_OFF`, `CLIMBING`, `CRUISING`, `HOVERING`, `MISSION_EXECUTION`, `RETURNING_HOME`, `LANDING`, `CHARGING`, `EMERGENCY`).
+  - Supports **4 mission scenarios** (`AGRICULTURAL_SURVEY`, `INFRASTRUCTURE_INSPECTION`, `SEARCH_AND_RESCUE`, `DELIVERY`) with ordered GPS waypoint navigation.
+  - Models **environmental presets** (`NORMAL`, `CHALLENGING`, `ADVERSE` + custom wind, rain, temperature, GPS/RF interference) and **controllable fault/emergency injection** (`GPS_DEGRADATION`, `COMM_LOSS`, `BATTERY_DEGRADATION`, `MOTOR_FAILURE`, `SENSOR_MALFUNCTION`, `OVERHEATING`, `GEOFENCE_VIOLATION`).
+- **Decoupled NATS JetStream Transport**
+  - Durable pull consumer (`AckExplicitPolicy`, `MaxAckPending=4096`, 1 GiB file-backed stream) decouples high-frequency ingestion from database write latency.
+  - Messages are acknowledged **only after** the TimescaleDB batch transaction commits.
+- **Replicated Go Ingestion + Redis Sync (`cmd/server`)**
+  - Two load-balanced Go instances (`telemetry-server`, `telemetry-server-2`) behind `nginx-lb` (`least_conn` on `:8080`).
+  - Sharded in-memory live state (`16` `sync.RWMutex` shards) with stale-packet protection (`TimestampNS < LastEventNS`), 10-second offline expiration, and 250ms pipelined Redis hash sync (`aeropulse:livestate`) so all replicas maintain an identical 100-drone view.
+  - Fleet intelligence monitor detects geofence breaches (`5500m`) and pairwise collision risks (`<25m` horizontal, `<10m` vertical).
+- **Batched TimescaleDB Persistence & Sharding**
+  - Bounded storage queue flushes every 500 rows or 250 ms via `pgx.CopyFrom` into `_telemetry_stage`, followed by an idempotent `INSERT ... SELECT DISTINCT ON (drone_id, ts) ... ON CONFLICT DO NOTHING`.
+  - 2D hypertable partitioning: `1 hour` time chunks × `4` hash partitions on `drone_id`, backed by covering and partial indexes.
+- **Authentication & Deduplicated Alerts**
+  - `bcrypt` password hashing + HS256 JWT authentication with Redis-backed session revocation (`POST /api/v1/auth/login`, `/register`, `/logout`, `/me`).
+  - Per-flight deduplicated `LOW_BATTERY` (`<15%`), `DRONE_OFFLINE`, and `CONNECTION_RESTORED` alerts enforced via PostgreSQL `UNIQUE (drone_id, flight_id, alert_type)`.
+- **Aerospace Operations Web Platform (`frontend/`)**
+  - Collapsible 9-section command center: **Command Center** (live MapLibre GL map with clustering, geofence/no-fly zones, flight trails, destinations), **Fleet Intelligence**, **Mission Control**, **Live Telemetry** (6 real-time ECharts), **Alert Center** (with bulk acknowledge & Safety/Sim Events tab), **Flight Analytics** (1s `time_bucket` playback & Haversine distance), **Simulation Lab** (Pause/Resume/Reset, speed `0.25x–4.0x`, weather & fault injection), **System Monitoring**, and **Settings**, with **One-Tap Operator Login**.
+- **Supporting Rust Analytics Gateway (`rust-gateway/`)**
+  - Axum + Tokio + SQLx + `async-nats` service on `:8081` providing `/health`, `/api/v1/analytics/summary`, `/api/v1/analytics/drones/:id/flight-path`, `/api/v1/analytics/alerts`, and `/ws/stream`.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    SIM["Drone Simulator<br/>(100 goroutines @ 10 Hz)"] -->|Async Publish<br/>telemetry.drones.{id}| NATS["NATS JetStream<br/>Stream: TELEMETRY<br/>(FileStorage, 1 GiB cap)"]
+    SIM["Drone Simulator<br/>(100 goroutines @ 10 Hz<br/>11-State Lifecycle)"] -->|Async Publish<br/>telemetry.drones.{id}| NATS["NATS JetStream<br/>Stream: TELEMETRY<br/>(FileStorage, 8MB max_payload)"]
 
-    subgraph SERVER["Go Telemetry Ingestion Service"]
-        direction TB
-        PULL["JetStream Pull Fetcher<br/>(Batch 256 / 250ms)"] --> IQ["Bounded Ingestion Queue<br/>(cap 4096)"]
-        IQ --> WORKERS["Ingestion Worker Pool<br/>(8 goroutines)<br/>Validate + Parse"]
-        WORKERS --> LS["Live State Manager<br/>(16 Shards, RWMutex)<br/>10s Offline Sweeper"]
-        WORKERS --> ALERTS["Alert Evaluator<br/>(<15% per flight_id)"]
-        WORKERS --> SQ["Bounded Storage Queue<br/>(cap 4096)"]
-        SQ --> BW["Batch Storage Worker<br/>(500 rows or 250ms)<br/>pgx CopyFrom + Retry"]
-        BW -->|Ack after Commit| NATS
-        API["REST API + /health + /metrics<br/>(net/http ServeMux)"]
-    end
+    NATS -->|Durable Pull Consumer<br/>telemetry-ingestor| S1["Go Server 1<br/>(telemetry-server)"]
+    NATS -->|Durable Pull Consumer<br/>telemetry-ingestor| S2["Go Server 2<br/>(telemetry-server-2)"]
 
-    NATS -->|Durable Pull Consumer| PULL
-    LS --> API
-    ALERTS -->|INSERT ON CONFLICT DO NOTHING| DB[("PostgreSQL + TimescaleDB<br/>Hypertable: drone_telemetry<br/>Table: low_battery_alerts")]
-    BW -->|Temp Table COPY + Merge| DB
-    DB -->|time_bucket 1s / Alerts| API
-    PROM["Prometheus<br/>(Scrape 5s)"] -->|GET /metrics| API
+    S1 <-->|250ms Pipeline Sync<br/>Session & API Cache| REDIS[("Redis 7<br/>aeropulse:livestate<br/>sessions & cache")]
+    S2 <-->|250ms Pipeline Sync<br/>Session & API Cache| REDIS
+
+    S1 -->|pgx.CopyFrom + Merge| DB[("PostgreSQL 16 + TimescaleDB<br/>1h Chunks × 4 drone_id Shards<br/>Covering & Partial Indexes")]
+    S2 -->|pgx.CopyFrom + Merge| DB
+
+    NATS -->|Subscribe| RUST["Rust Axum Gateway<br/>(:8081)"]
+    DB -->|SQLx| RUST
+
+    LB["Nginx Load Balancer<br/>(least_conn :8080)"] --> S1
+    LB --> S2
+
+    FE["React + TypeScript UI<br/>(Nginx :3000)"] -->|/api, /ws, /health, /metrics| LB
+    FE -->|/analytics-health| RUST
+    PROM["Prometheus (:9090)"] -->|Scrape 5s| S1
+    PROM -->|Scrape 5s| S2
 ```
 
 ---
 
-## 3. Technology Stack
+## Service Topology & Ports
 
-| Component | Choice | Rationale |
-| :--- | :--- | :--- |
-| **Language** | Go 1.23 | Lightweight goroutines for 100+ concurrent drones, predictable memory, strong `context` cancellation. |
-| **Broker** | NATS JetStream (`nats:2.10-alpine`) | Low-latency pub/sub with durable file-backed pull consumers, explicit acks, and built-in backpressure (`MaxAckPending`). |
-| **Database** | PostgreSQL 16 + TimescaleDB | Native `time_bucket()` downsampling, automatic 1-hour time partitioning (hypertables), and `COPY` bulk ingestion. |
-| **DB Driver** | `github.com/jackc/pgx/v5` | High-performance native PostgreSQL protocol with `CopyFrom` support and `pgxpool`. |
-| **HTTP / Metrics** | Go `net/http` + `prometheus/client_golang` | Zero-overhead Go 1.22+ method/path routing and standard Prometheus exposition. |
-| **Logging** | Go `log/slog` (JSON) | Structured logging without external dependencies; avoids per-packet logging on the hot path. |
-
----
-
-## 4. Data Flow & Concurrency Model
-
-1. **Simulator (`internal/simulator`)**: Each virtual drone runs in its own goroutine with a dedicated `math/rand/v2` PCG source (zero lock contention) and a 100 ms ticker, publishing JSON packets via `js.PublishAsync`.
-2. **Pull & Bounded Queue (`internal/ingestion`)**: A single fetcher goroutine pulls batches of up to 256 messages from the durable JetStream consumer and pushes them into `msgQueue` (`chan jetstream.Msg`, capacity 4096).
-3. **Fixed Worker Pool**: 8 worker goroutines (configurable via `INGESTION_WORKERS`) read from `msgQueue`. No goroutine is ever spawned per message.
-   - Malformed or out-of-bounds packets are `Term()`ed immediately so poison pills do not stall the consumer.
-   - Valid packets update `LiveState` (sharded by FNV-1a hash of `drone_id`) and, if not stale and `battery_pct < 15%`, trigger `alerts.Evaluate`.
-   - The packet and its `jetstream.Msg` handle are pushed into `BatchWriter`'s bounded queue (`STORAGE_QUEUE_SIZE=4096`).
-4. **Batch Persistence (`internal/storage`)**: `BatchWriter` accumulates up to `BATCH_SIZE` (500) items or `BATCH_FLUSH_INTERVAL` (250 ms), writes them via `pgx.CopyFrom` inside a transaction, and calls `msg.Ack()` **only after** `tx.Commit` succeeds.
+| Service | Container | Port | Role |
+| :--- | :--- | :--- | :--- |
+| **Frontend UI** | `aeropulse-frontend` | `3000` | React + Vite + MapLibre GL + ECharts UI (Nginx) |
+| **Load Balancer** | `aeropulse-nginx-lb` | `8080` | `least_conn` HTTP & WebSocket balancer across Go replicas |
+| **Go Server 1 & 2** | `aeropulse-telemetry-server`, `-2` | internal `8080` | Primary ingestion, live state, auth, REST, WebSocket, `/metrics` |
+| **Rust Analytics** | `aeropulse-rust-analytics` | `8081` | Supporting Axum + SQLx analytics & NATS WebSocket stream |
+| **Drone Simulator** | `aeropulse-drone-simulator` | — | 100 concurrent virtual drones @ 10 Hz |
+| **NATS JetStream** | `aeropulse-nats` | `4222`, `8222` | Durable telemetry & control-plane broker |
+| **TimescaleDB** | `aeropulse-timescaledb` | `5432` | Sharded time-series telemetry, missions, alerts, users |
+| **Redis** | `aeropulse-redis` | `6379` | Distributed API cache, JWT sessions, live-state sync |
+| **Prometheus** | `aeropulse-prometheus` | `9090` | Scrapes both Go server replicas every 5s |
 
 ---
 
-## 5. NATS JetStream Configuration
+## Quick Start
 
-- **Stream**: `TELEMETRY`, subjects `telemetry.drones.>`, `FileStorage`, `LimitsPolicy`, `MaxBytes: 1 GiB`, `MaxAge: 1h`, `DiscardOld`.
-- **Consumer**: Durable pull consumer `telemetry-ingestor`, `AckExplicitPolicy`, `AckWait: 30s`, `MaxAckPending: 4096`, `DeliverAllPolicy`, `MaxDeliver: -1`.
-
----
-
-## 6. Database Schema & TimescaleDB Partitioning
-
-Defined in [`migrations/001_initial_schema.sql`](migrations/001_initial_schema.sql):
-
-- **`drone_telemetry` Hypertable**:
-  - Columns: `drone_id`, `ts` (`TIMESTAMPTZ`), `timestamp_ns` (`BIGINT`), `lat`, `lon`, `altitude_m`, `velocity_mps`, `battery_pct`, `flight_mode`, `received_at`.
-  - Primary Key: `(drone_id, ts)` — satisfies TimescaleDB's requirement that unique constraints include the partitioning column while enabling fast per-drone time-range scans and idempotent replay.
-  - Chunk Interval: `INTERVAL '1 hour'`. At 1,000 msg/s (~3.6M rows/hour), each chunk stays compact enough for hot B-tree index caching in memory while allowing instant chunk-level retention drops.
-- **`low_battery_alerts` Table**:
-  - Columns: `id`, `drone_id`, `flight_id`, `alert_type`, `battery_pct`, `triggered_at`, `created_at`.
-  - Constraint: `UNIQUE (drone_id, flight_id, alert_type)` for durable per-flight deduplication.
-
----
-
-## 7. Batch Insertion Strategy
-
-Individual `INSERT` statements cannot sustain 1,000+ rows/sec cleanly under network/WAL overhead. Instead, `BatchWriter.copyBatch` executes:
-1. `CREATE TEMP TABLE _telemetry_stage (...) ON COMMIT DROP`
-2. `tx.CopyFrom(ctx, pgx.Identifier{"_telemetry_stage"}, ...)` (binary PostgreSQL `COPY` protocol)
-3. `INSERT INTO drone_telemetry SELECT DISTINCT ON (drone_id, ts) ... FROM _telemetry_stage ORDER BY drone_id, ts, received_at DESC ON CONFLICT (drone_id, ts) DO NOTHING`
-4. `tx.Commit(ctx)`
-
-This preserves `COPY` bulk throughput while remaining 100% idempotent when JetStream replays unacknowledged batches after a crash or retry.
-
----
-
-## 8. Live-State Expiration & Low-Battery Alert Deduplication
-
-- **Stale-Packet Protection**: `LiveState.Update` compares `pkt.TimestampNS < existing.LastEventNS`. Stale out-of-order packets never overwrite newer position, velocity, altitude, battery, or flight mode, though `LastSeen` (server reception time) is refreshed.
-- **Offline Expiration**: A background sweeper (`OFFLINE_SWEEP_INTERVAL=1s`) marks any `ACTIVE` drone whose `now.Sub(LastSeen) > 10s` as `OFFLINE`. Valid telemetry transitions it back to `ACTIVE`.
-- **New Flight Identification**: `LiveState` assigns a monotonic `flight_id` (`drone-001-flight-N`). A new flight begins when:
-  1. The drone reconnects after being marked `OFFLINE` (>10s silence), OR
-  2. The drone transitions from `IDLE` to `TAKEOFF` or `MISSION`, OR
-  3. Battery recharges from `<20%` to `>=50%`.
-- **Deduplication**: `alerts.Manager` checks a fast-path in-memory map (`drone_id:flight_id`) and persists via `INSERT ... ON CONFLICT (drone_id, flight_id, alert_type) DO NOTHING RETURNING id`. Even across server restarts, PostgreSQL guarantees at most one alert per flight.
-
----
-
-## 9. REST API Documentation
-
-### `GET /api/v1/drones/active`
-Returns all drones currently in `ACTIVE` status.
+### Docker Compose (Recommended)
 
 ```bash
-curl -s http://localhost:8080/api/v1/drones/active | jq
-```
-```json
-{
-  "count": 100,
-  "drones": [
-    {
-      "drone_id": "drone-001",
-      "lat": 37.7812,
-      "lon": -122.4153,
-      "altitude_m": 104.2,
-      "velocity_mps": 13.8,
-      "battery_pct": 84.5,
-      "flight_mode": "MISSION",
-      "last_event_ns": 1797311612000000000,
-      "last_seen": "2026-12-15T05:13:32.012Z",
-      "status": "ACTIVE",
-      "flight_id": "drone-001-flight-2"
-    }
-  ]
-}
+docker compose up -d --build
 ```
 
-### `GET /api/v1/drones/{id}/flight-path?from=&to=`
-Queries historical telemetry and downsamples coordinates into 1-second buckets using TimescaleDB `time_bucket('1 second', ts)`. Defaults to the last 15 minutes if `from`/`to` are omitted; maximum allowed range is 24 hours.
+Verify all services are running and healthy:
 
 ```bash
-curl -s "http://localhost:8080/api/v1/drones/drone-001/flight-path?from=2026-12-15T05:00:00Z&to=2026-12-15T05:15:00Z" | jq
-```
-```json
-{
-  "drone_id": "drone-001",
-  "from": "2026-12-15T05:00:00Z",
-  "to": "2026-12-15T05:15:00Z",
-  "bucket_interval": "1s",
-  "count": 2,
-  "points": [
-    {
-      "bucket": "2026-12-15T05:10:00Z",
-      "lat": 37.7801,
-      "lon": -122.4162,
-      "altitude_m": 98.4,
-      "velocity_mps": 13.2,
-      "battery_pct": 85.1,
-      "flight_mode": "MISSION"
-    }
-  ]
-}
+docker compose ps
 ```
 
-### `GET /api/v1/alerts?drone_id=&limit=50&offset=0`
-Returns persisted low-battery alerts ordered by `triggered_at DESC`.
+- **Web Platform**: http://localhost:3000 (click **One-Tap Login (Operator)** or sign in with `operator` / `aeropulse123`)
+- **Load-Balanced Go API**: http://localhost:8080/health
+- **Rust Analytics Gateway**: http://localhost:8081/health
+- **Prometheus**: http://localhost:9090
+- **NATS Monitoring**: http://localhost:8222
 
-### `GET /health` & `GET /metrics`
-- `/health`: Returns `200 OK` (`healthy`) when both NATS and TimescaleDB are reachable, or `503 Service Unavailable` (`degraded`).
-- `/metrics`: Exposes Prometheus collectors (`aeropulse_telemetry_received_total`, `aeropulse_ingestion_processing_duration_seconds`, `aeropulse_db_batch_write_duration_seconds`, `aeropulse_active_drones`, `aeropulse_offline_drones`, `aeropulse_low_battery_alerts_total`, etc.).
+On Windows, you can also double-click [`start_aeropulse.bat`](start_aeropulse.bat).
 
 ---
 
-## 10. Setup & Running with Docker Compose
+## Database Schema & Indexing
 
-Start the entire stack (NATS JetStream, TimescaleDB, Telemetry Server, 100-Drone Simulator, and Prometheus):
-
-```bash
-docker compose up --build
-```
-
-Stop and clean up:
-
-```bash
-docker compose down -v
-```
-
-See [`.env.example`](.env.example) for all configurable environment variables (`BATCH_SIZE`, `BATCH_FLUSH_INTERVAL`, `SIM_DRONE_COUNT`, `SIM_FREQUENCY_HZ`, `OFFLINE_TIMEOUT`, `LOW_BATTERY_THRESHOLD`, etc.).
+Migrations in [`migrations/`](migrations/):
+1. [`001_initial_schema.sql`](migrations/001_initial_schema.sql): `drone_telemetry` hypertable (`1 hour` chunk interval, PK `(drone_id, ts)`) and `low_battery_alerts` (`UNIQUE (drone_id, flight_id, alert_type)`).
+2. [`002_auth_sharding_indexes.sql`](migrations/002_auth_sharding_indexes.sql): `users` table, `add_dimension('drone_telemetry', 'drone_id', number_partitions => 4)`, covering index `idx_telemetry_drone_ts_covering`, composite index `idx_telemetry_flight_mode_ts`, and partial indexes `idx_telemetry_low_battery_partial` & `idx_alerts_unacked_partial`.
+3. [`003_simulation_missions_events.sql`](migrations/003_simulation_missions_events.sql): Extended telemetry columns (`heading_deg`, `remaining_flight_sec`, `gps_signal_pct`, `network_signal_pct`, `motor_health_pct`, `sensor_health_pct`, `internal_temp_c`, `flight_state`, `mission_id`), plus `missions`, `simulation_events`, and `environment_state`.
 
 ---
 
-## 11. Benchmarks
+## API Reference
 
-A reproducible benchmark script is provided in [`scripts/benchmark.sh`](scripts/benchmark.sh):
+All `/api/v1/*` endpoints (except `/api/v1/auth/login` and `/api/v1/auth/register`) require `Authorization: Bearer <token>` (or `?token=<token>` for WebSocket `/ws/telemetry`).
+
+| Method & Path | Description |
+| :--- | :--- |
+| `POST /api/v1/auth/login` | Authenticate operator and issue HS256 JWT |
+| `POST /api/v1/auth/register` | Register new operator account (`bcrypt`) |
+| `POST /api/v1/auth/logout` | Revoke active JWT session in Redis |
+| `GET /api/v1/drones` | List all registered drones (active + offline) |
+| `GET /api/v1/drones/active` | Active drones (Redis-cached 1s TTL) |
+| `GET /api/v1/drones/{id}/flight-path?from=&to=` | 1s `time_bucket` downsampled path (Redis-cached 30s TTL) |
+| `GET /api/v1/alerts` / `POST /api/v1/alerts/{id}/ack` | List operational alerts & persist acknowledgement |
+| `GET /api/v1/missions` / `POST /api/v1/missions` | List or dispatch waypoint missions (with feasibility check) |
+| `GET /api/v1/events` | List simulation & fleet intelligence events |
+| `GET /api/v1/environment` / `POST /api/v1/environment` | Get or update weather/RF presets or custom sliders |
+| `POST /api/v1/simulations/fault` | Inject hardware/signal/geofence fault on a drone |
+| `POST /api/v1/simulations/control` | `PAUSE`, `RESUME`, `RESET`, or `SPEED` (`0.25–4.0`) |
+| `GET /ws/telemetry` | 500ms real-time fleet snapshot WebSocket stream |
+| `GET /health` / `GET /metrics` | Dependency health & Prometheus exposition |
+
+---
+
+## Reliability & Backpressure
+
+- **Bounded Queues**: `INGESTION_QUEUE_SIZE=4096` and `STORAGE_QUEUE_SIZE=4096` apply backpressure upstream to JetStream (`MaxAckPending=4096`) instead of dropping telemetry or growing memory unboundedly.
+- **Crash & Replay Safety**: Messages are `Ack()`ed only after `tx.Commit()` succeeds; unacknowledged batches are redelivered by JetStream and deduplicated via `_telemetry_stage` + `ON CONFLICT (drone_id, ts) DO NOTHING`.
+- **Graceful Shutdown**: `cmd/server` drains HTTP -> ingestion workers -> `BatchWriter` final flush -> Redis/NATS/DB close.
+
+---
+
+## Benchmarking
+
+Run the reproducible benchmark script against the live Compose stack:
 
 ```bash
-# 100 drones @ 10 Hz (1,000 msg/s) for 60s
 ./scripts/benchmark.sh 100 10 60s
-
-# 200 drones @ 10 Hz (2,000 msg/s) for 60s
-./scripts/benchmark.sh 200 10 60s
 ```
-
-### Measured Results
-
-> **Note:** Benchmark execution is **not yet measured** in this workspace because `go` and `docker` runtimes are not installed on the build host. Run `./scripts/benchmark.sh` on a Docker-enabled host to populate the table below with live Prometheus and `docker stats` measurements:
-
-| Metric | 100 Drones (1,000 msg/s) | 200 Drones (2,000 msg/s) |
-| :--- | :--- | :--- |
-| Messages Generated | Pending execution | Pending execution |
-| Messages Persisted | Pending execution | Pending execution |
-| Throughput (msg/s) | Pending execution | Pending execution |
-| Ingestion Latency (p50 / p95 / p99) | Pending execution | Pending execution |
-| DB Batch Write Duration | Pending execution | Pending execution |
-| Peak Memory / CPU | Pending execution | Pending execution |
-
----
-
-## 12. Failure Mode Analysis & Backpressure
-
-- **Database Outage**: `BatchWriter` retries failed batches with exponential backoff (`BATCH_MAX_RETRIES=5`). If retries are exhausted, messages are `Nak()`ed so JetStream retains them on disk and redelivers them once TimescaleDB recovers.
-- **Server / Mid-Batch Crash**: Because `msg.Ack()` is called only after `tx.Commit(ctx)`, any in-flight or mid-batch messages remain unacknowledged in JetStream and are redelivered after `AckWait` (30s) or on restart. The `_telemetry_stage` + `ON CONFLICT (drone_id, ts) DO NOTHING` merge prevents duplicate rows from redelivered batches.
-- **Backpressure**: Both `msgQueue` (`INGESTION_QUEUE_SIZE=4096`) and `BatchWriter.queue` (`STORAGE_QUEUE_SIZE=4096`) are bounded channels. When the database slows down, `BatchWriter` blocks `Enqueue`, which pauses ingestion workers, which halts `consumer.Fetch`, while NATS `MaxAckPending=4096` bounds in-flight broker deliveries and `MaxBytes=1 GiB` caps disk usage.
-- **Graceful Shutdown**: On `SIGINT`/`SIGTERM`, `cmd/server` shuts down HTTP first, cancels ingestion and waits for workers to finish enqueuing, then signals `BatchWriter` to flush the final partial batch and acknowledge committed messages before exiting.
-
----
-
-## 13. Design Trade-offs & Future Improvements
-
-- **Temp-Table COPY + Merge vs. Direct COPY**: Staging into a temp table adds one extra server-side `INSERT ... SELECT` per batch, trading a small amount of CPU for exact idempotency on JetStream at-least-once redeliveries.
-- **In-Memory Live State**: Fast and lock-sharded, but rebuilds on server restart as drones continue streaming (or from JetStream replay). Adding a periodic Redis or DB snapshot would preserve `OFFLINE` state across restarts.
-- **Future Improvements**: TimescaleDB compression & retention policies (`add_compression_policy`, `add_retention_policy`), WebSocket/SSE live-stream push for dashboards, and integration testcontainers in CI.
