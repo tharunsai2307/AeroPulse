@@ -8,22 +8,70 @@ echo   Aeropulse - Drone Telemetry Ingestion ^& Storage Engine
 echo ============================================================
 echo.
 
+REM Check PATH and common Docker Desktop installation directories
 where docker >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Docker is not installed or not in PATH.
-    echo Please install Docker Desktop and try again.
+    if exist "C:\Program Files\Docker\Docker\resources\bin\docker.exe" (
+        set "PATH=%PATH%;C:\Program Files\Docker\Docker\resources\bin"
+    ) else if exist "%LOCALAPPDATA%\Programs\Docker\Docker\resources\bin\docker.exe" (
+        set "PATH=%PATH%;%LOCALAPPDATA%\Programs\Docker\Docker\resources\bin"
+    )
+)
+
+where docker >nul 2>&1
+if errorlevel 1 (
+    echo [WARN] Docker is not installed on this machine.
+    where winget >nul 2>&1
+    if not errorlevel 1 (
+        set /p INSTALL_CHOICE="Would you like to install Docker Desktop now via winget? [Y/N]: "
+        if /i "!INSTALL_CHOICE!"=="Y" (
+            echo Installing Docker Desktop...
+            winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements
+            if errorlevel 1 (
+                echo [ERROR] Docker Desktop installation failed. Please install manually from https://www.docker.com/products/docker-desktop/
+                pause
+                exit /b 1
+            )
+            echo.
+            echo [OK] Docker Desktop installed! Please restart your terminal or reboot if prompted, then run start_aeropulse.bat again.
+            pause
+            exit /b 0
+        )
+    )
+    echo [ERROR] Docker Desktop is required. Download it from: https://www.docker.com/products/docker-desktop/
     pause
     exit /b 1
 )
 
 docker info >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Docker daemon is not running.
-    echo Please start Docker Desktop and wait for it to be ready.
-    pause
-    exit /b 1
+    echo [INFO] Docker daemon is not running. Attempting to launch Docker Desktop...
+    if exist "C:\Program Files\Docker\Docker\Docker Desktop.exe" (
+        start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    ) else if exist "%LOCALAPPDATA%\Programs\Docker\Docker\Docker Desktop.exe" (
+        start "" "%LOCALAPPDATA%\Programs\Docker\Docker\Docker Desktop.exe"
+    ) else (
+        echo [ERROR] Could not find Docker Desktop.exe. Please start Docker Desktop manually.
+        pause
+        exit /b 1
+    )
+
+    echo Waiting for Docker daemon to become ready...
+    set /a docker_attempts=0
+    :wait_docker
+    set /a docker_attempts+=1
+    docker info >nul 2>&1
+    if not errorlevel 1 goto docker_ready
+    if !docker_attempts! GEQ 45 (
+        echo [ERROR] Timed out waiting for Docker daemon. Please ensure Docker Desktop started cleanly.
+        pause
+        exit /b 1
+    )
+    timeout /t 2 /nobreak >nul
+    goto wait_docker
 )
 
+:docker_ready
 echo [1/3] Building and starting Aeropulse stack (NATS, TimescaleDB, Server, 100-Drone Simulator, Prometheus)...
 docker compose up -d --build
 if errorlevel 1 (
