@@ -1,6 +1,7 @@
 import { useAppStore } from '../stores/appStore';
 import type {
   AlertsResponse,
+  AuthResponse,
   DroneState,
   FlightPathResponse,
   HealthResponse,
@@ -15,17 +16,67 @@ function getBaseUrl(): string {
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = useAppStore.getState().token;
   const res = await fetch(`${getBaseUrl()}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401) {
+    useAppStore.getState().clearAuth();
+    throw new Error('Session expired. Please sign in again.');
+  }
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `HTTP ${res.status}: ${res.statusText}`);
   }
   return res.json() as Promise<T>;
+}
+
+export async function loginUser(username: string, password: string): Promise<AuthResponse> {
+  try {
+    return await fetchJson<AuthResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  } catch (err) {
+    if (
+      useAppStore.getState().settings.allowDevFallback &&
+      username === 'operator' &&
+      password === 'aeropulse123'
+    ) {
+      return {
+        token: 'dev-simulator-token',
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        user: { id: 1, username: 'operator', email: 'operator@aeropulse.local', role: 'admin' },
+      };
+    }
+    throw err;
+  }
+}
+
+export async function registerUser(
+  username: string,
+  email: string,
+  password: string,
+): Promise<AuthResponse> {
+  return fetchJson<AuthResponse>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, email, password }),
+  });
+}
+
+export async function logoutUser(): Promise<void> {
+  try {
+    await fetchJson('/api/v1/auth/logout', { method: 'POST' });
+  } catch {
+    // clear local session regardless
+  } finally {
+    useAppStore.getState().clearAuth();
+  }
 }
 
 export async function fetchAllDrones(signal?: AbortSignal): Promise<DroneState[]> {

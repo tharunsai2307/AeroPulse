@@ -37,6 +37,12 @@ type ServerConfig struct {
 	OfflineTimeout       time.Duration
 	OfflineSweepInterval time.Duration
 	LowBatteryThreshold  float64
+
+	RedisURL      string
+	JWTSecret     string
+	TokenTTL      time.Duration
+	DefaultAdmin  string
+	DefaultPass   string
 }
 
 // SimulatorConfig holds all configuration for the virtual drone fleet simulator.
@@ -84,6 +90,11 @@ func LoadServerConfig() (ServerConfig, error) {
 		OfflineTimeout:       getDuration("OFFLINE_TIMEOUT", 10*time.Second),
 		OfflineSweepInterval: getDuration("OFFLINE_SWEEP_INTERVAL", 1*time.Second),
 		LowBatteryThreshold:  getFloat("LOW_BATTERY_THRESHOLD", 15.0),
+		RedisURL:             getEnv("REDIS_URL", "redis://localhost:6379/0"),
+		JWTSecret:            getEnv("JWT_SECRET", "aeropulse-dev-secret-change-in-prod"),
+		TokenTTL:             getDuration("TOKEN_TTL", 24*time.Hour),
+		DefaultAdmin:         getEnv("DEFAULT_ADMIN_USER", "operator"),
+		DefaultPass:          getEnv("DEFAULT_ADMIN_PASS", "aeropulse123"),
 	}
 
 	if cfg.IngestionWorkers <= 0 {

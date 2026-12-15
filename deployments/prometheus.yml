@@ -5,5 +5,5 @@ global:
 scrape_configs:
   - job_name: "telemetry-server"
     static_configs:
-      - targets: ["telemetry-server:8080"]
+      - targets: ["telemetry-server:8080", "telemetry-server-2:8080"]
     metrics_path: /metrics

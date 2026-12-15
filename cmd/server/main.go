@@ -13,6 +13,8 @@ import (
 
 	"github.com/aeropulse/drone-telemetry-engine/internal/alerts"
 	"github.com/aeropulse/drone-telemetry-engine/internal/api"
+	"github.com/aeropulse/drone-telemetry-engine/internal/auth"
+	"github.com/aeropulse/drone-telemetry-engine/internal/cache"
 	"github.com/aeropulse/drone-telemetry-engine/internal/config"
 	"github.com/aeropulse/drone-telemetry-engine/internal/ingestion"
 	"github.com/aeropulse/drone-telemetry-engine/internal/livestate"
@@ -78,12 +80,27 @@ func main() {
 	}
 
 	m := metrics.New(prometheus.DefaultRegisterer)
+
+	cacheStore, err := cache.Connect(rootCtx, cfg.RedisURL, m)
+	if err != nil {
+		logger.Warn("redis unavailable, running without distributed cache", slog.String("error", err.Error()))
+		cacheStore = nil
+	} else {
+		defer cacheStore.Close()
+		logger.Info("connected to Redis cache", slog.String("url", cfg.RedisURL))
+	}
+
+	authSvc := auth.NewService(pool, cacheStore, cfg.JWTSecret, cfg.TokenTTL)
+	if err := authSvc.EnsureDefaultUser(rootCtx, cfg.DefaultAdmin, cfg.DefaultPass); err != nil {
+		logger.Warn("failed to seed default operator user", slog.String("error", err.Error()))
+	}
+
 	liveState := livestate.NewManager(cfg.OfflineTimeout)
 	alertsMgr := alerts.NewManager(pool, cfg.LowBatteryThreshold, m, logger)
 	batchWriter := storage.NewBatchWriter(pool, cfg, m, logger)
 	repo := storage.NewRepository(pool)
 	pipeline := ingestion.NewPipeline(consumer, cfg, liveState, alertsMgr, batchWriter, m, logger)
-	apiServer := api.NewServer(liveState, repo, alertsMgr, nc, logger)
+	apiServer := api.NewServer(liveState, repo, alertsMgr, cacheStore, authSvc, nc, logger)
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -189,16 +206,23 @@ func connectDBWithRetry(ctx context.Context, cfg config.ServerConfig, logger *sl
 }
 
 func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	sqlBytes, err := os.ReadFile("/app/migrations/001_initial_schema.sql")
-	if err != nil {
-		// Fallback to relative path for local runs.
-		sqlBytes, err = os.ReadFile("migrations/001_initial_schema.sql")
+	migrations := []string{
+		"001_initial_schema.sql",
+		"002_auth_sharding_indexes.sql",
+	}
+	for _, name := range migrations {
+		sqlBytes, err := os.ReadFile("/app/migrations/" + name)
 		if err != nil {
+			sqlBytes, err = os.ReadFile("migrations/" + name)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
 			return err
 		}
 	}
-	_, err = pool.Exec(ctx, string(sqlBytes))
-	return err
+	return nil
 }
 
 func parseLogLevel(lvl string) slog.Level {

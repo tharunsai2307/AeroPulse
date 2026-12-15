@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { DroneState, SystemMetricsSnapshot } from '../types/telemetry';
+import type { AuthUser, DroneState, SystemMetricsSnapshot } from '../types/telemetry';
 
 export type ConnectionMode = 'live-ws' | 'polling' | 'dev-simulator' | 'disconnected';
 
@@ -14,6 +14,8 @@ interface AppSettings {
 }
 
 interface AppStoreState {
+  token: string | null;
+  user: AuthUser | null;
   drones: DroneState[];
   droneTrailHistory: Record<string, Array<{ lat: number; lon: number; ts: number }>>;
   connectionMode: ConnectionMode;
@@ -23,6 +25,8 @@ interface AppStoreState {
   metricsHistory: SystemMetricsSnapshot[];
   settings: AppSettings;
 
+  setAuth: (token: string, user: AuthUser) => void;
+  clearAuth: () => void;
   setDrones: (drones: DroneState[]) => void;
   setConnectionMode: (mode: ConnectionMode) => void;
   setGlobalSearch: (q: string) => void;
@@ -39,6 +43,8 @@ const defaultWsUrl =
 export const useAppStore = create<AppStoreState>()(
   persist(
     (set) => ({
+      token: null,
+      user: null,
       drones: [],
       droneTrailHistory: {},
       connectionMode: 'disconnected',
@@ -54,6 +60,9 @@ export const useAppStore = create<AppStoreState>()(
         units: 'metric',
         followSelectedOnMap: false,
       },
+
+      setAuth: (token, user) => set({ token, user }),
+      clearAuth: () => set({ token: null, user: null, connectionMode: 'disconnected' }),
 
       setDrones: (drones) =>
         set((state) => {
@@ -94,7 +103,11 @@ export const useAppStore = create<AppStoreState>()(
     }),
     {
       name: 'aeropulse-settings-v1',
-      partialize: (state) => ({ settings: state.settings }),
+      partialize: (state) => ({
+        settings: state.settings,
+        token: state.token,
+        user: state.user,
+      }),
     },
   ),
 );

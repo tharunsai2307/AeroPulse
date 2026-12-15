@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aeropulse/drone-telemetry-engine/internal/alerts"
+	"github.com/aeropulse/drone-telemetry-engine/internal/auth"
+	"github.com/aeropulse/drone-telemetry-engine/internal/cache"
 	"github.com/aeropulse/drone-telemetry-engine/internal/livestate"
 	"github.com/aeropulse/drone-telemetry-engine/internal/storage"
 	"github.com/gorilla/websocket"
@@ -25,6 +29,8 @@ type Server struct {
 	liveState *livestate.Manager
 	repo      *storage.Repository
 	alerts    *alerts.Manager
+	cache     *cache.Store
+	auth      *auth.Service
 	natsConn  *nats.Conn
 	logger    *slog.Logger
 	mux       *http.ServeMux
@@ -35,6 +41,8 @@ func NewServer(
 	liveState *livestate.Manager,
 	repo *storage.Repository,
 	alertsMgr *alerts.Manager,
+	cacheStore *cache.Store,
+	authSvc *auth.Service,
 	nc *nats.Conn,
 	logger *slog.Logger,
 ) *Server {
@@ -42,19 +50,28 @@ func NewServer(
 		liveState: liveState,
 		repo:      repo,
 		alerts:    alertsMgr,
+		cache:     cacheStore,
+		auth:      authSvc,
 		natsConn:  nc,
 		logger:    logger,
 		mux:       http.NewServeMux(),
 	}
 
-	s.mux.HandleFunc("GET /api/v1/drones", s.handleAllDrones)
-	s.mux.HandleFunc("GET /api/v1/drones/active", s.handleActiveDrones)
-	s.mux.HandleFunc("GET /api/v1/drones/{id}/flight-path", s.handleFlightPath)
-	s.mux.HandleFunc("GET /api/v1/alerts", s.handleListAlerts)
-	s.mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.handleAckAlert)
-	s.mux.HandleFunc("GET /ws/telemetry", s.handleTelemetryWS)
+	// Public auth & observability endpoints
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.Handle("GET /metrics", promhttp.Handler())
+
+	// Protected operational endpoints
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.requireAuth(s.handleLogout))
+	s.mux.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("GET /api/v1/drones", s.requireAuth(s.handleAllDrones))
+	s.mux.HandleFunc("GET /api/v1/drones/active", s.requireAuth(s.handleActiveDrones))
+	s.mux.HandleFunc("GET /api/v1/drones/{id}/flight-path", s.requireAuth(s.handleFlightPath))
+	s.mux.HandleFunc("GET /api/v1/alerts", s.requireAuth(s.handleListAlerts))
+	s.mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.requireAuth(s.handleAckAlert))
+	s.mux.HandleFunc("GET /ws/telemetry", s.requireAuth(s.handleTelemetryWS))
 
 	return s
 }
@@ -81,12 +98,25 @@ func (s *Server) handleAllDrones(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleActiveDrones(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleActiveDrones(w http.ResponseWriter, r *http.Request) {
+	const cacheKey = "aeropulse:drones:active"
+	var cached map[string]any
+	if s.cache != nil && s.cache.GetJSON(r.Context(), cacheKey, &cached) {
+		w.Header().Set("X-Cache", "HIT")
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+
 	drones := s.liveState.ActiveDrones()
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"count":  len(drones),
 		"drones": drones,
-	})
+	}
+	if s.cache != nil {
+		s.cache.SetJSON(r.Context(), cacheKey, payload, 1*time.Second)
+	}
+	w.Header().Set("X-Cache", "MISS")
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleFlightPath(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +160,14 @@ func (s *Server) handleFlightPath(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	cacheKey := fmt.Sprintf("aeropulse:flightpath:%s:%d:%d", droneID, from.Unix(), to.Unix())
+	var cached map[string]any
+	if s.cache != nil && s.cache.GetJSON(ctx, cacheKey, &cached) {
+		w.Header().Set("X-Cache", "HIT")
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+
 	points, err := s.repo.FlightPath(ctx, droneID, from, to)
 	if err != nil {
 		s.logger.Error("flight path query failed",
@@ -144,14 +182,19 @@ func (s *Server) handleFlightPath(w http.ResponseWriter, r *http.Request) {
 		points = []storage.FlightPathPoint{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"drone_id":        droneID,
 		"from":            from.Format(time.RFC3339Nano),
 		"to":              to.Format(time.RFC3339Nano),
 		"bucket_interval": "1s",
 		"count":           len(points),
 		"points":          points,
-	})
+	}
+	if s.cache != nil {
+		s.cache.SetJSON(ctx, cacheKey, payload, 30*time.Second)
+	}
+	w.Header().Set("X-Cache", "MISS")
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
@@ -283,9 +326,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		dbStatus = "unavailable"
 	}
 
+	redisStatus := "ok"
+	if s.cache == nil {
+		redisStatus = "disabled"
+	} else if err := s.cache.Ping(ctx); err != nil {
+		redisStatus = "unavailable"
+	}
+
 	statusCode := http.StatusOK
 	overall := "healthy"
-	if natsStatus != "ok" || dbStatus != "ok" {
+	if natsStatus != "ok" || dbStatus != "ok" || redisStatus == "unavailable" {
 		statusCode = http.StatusServiceUnavailable
 		overall = "degraded"
 	}
@@ -295,8 +345,116 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"dependencies": map[string]string{
 			"nats":        natsStatus,
 			"timescaledb": dbStatus,
+			"redis":       redisStatus,
 		},
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+type contextKey string
+
+const claimsContextKey contextKey = "auth_claims"
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.auth == nil {
+			next(w, r)
+			return
+		}
+		token := extractToken(r)
+		if token == "" {
+			writeError(w, http.StatusUnauthorized, "missing authentication token")
+			return
+		}
+		claims, err := s.auth.VerifyToken(r.Context(), token)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "invalid or expired token")
+			return
+		}
+		ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func extractToken(r *http.Request) string {
+	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+	}
+	if tok := r.URL.Query().Get("token"); tok != "" {
+		return tok
+	}
+	return ""
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "auth service unavailable")
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	res, err := s.auth.Login(r.Context(), body.Username, body.Password)
+	if err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "login failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "auth service unavailable")
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	res, err := s.auth.Register(r.Context(), body.Username, body.Email, body.Password)
+	if err != nil {
+		if errors.Is(err, auth.ErrUserExists) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.auth != nil {
+		_ = s.auth.Logout(r.Context(), extractToken(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	claims, ok := r.Context().Value(claimsContextKey).(auth.Claims)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":       claims.Sub,
+		"username": claims.Username,
+		"email":    claims.Email,
+		"role":     claims.Role,
 	})
 }
 

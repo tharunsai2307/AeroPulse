@@ -27,7 +27,7 @@ func TestActiveDronesEndpoint(t *testing.T) {
 		FlightMode:  telemetry.FlightModeMISSION,
 	}, now)
 
-	srv := NewServer(ls, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := NewServer(ls, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/drones/active", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -50,7 +50,7 @@ func TestActiveDronesEndpoint(t *testing.T) {
 
 func TestFlightPathValidation(t *testing.T) {
 	ls := livestate.NewManager(10 * time.Second)
-	srv := NewServer(ls, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := NewServer(ls, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	cases := []struct {
 		name string

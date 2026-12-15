@@ -21,6 +21,8 @@ type Metrics struct {
 	OfflineDrones          prometheus.Gauge
 	LowBatteryAlerts       prometheus.Counter
 	ConsumerErrors         prometheus.Counter
+	CacheHits              prometheus.Counter
+	CacheMisses            prometheus.Counter
 }
 
 // New registers and returns the Prometheus metrics suite.
@@ -90,6 +92,14 @@ func New(reg prometheus.Registerer) *Metrics {
 		ConsumerErrors: factory.NewCounter(prometheus.CounterOpts{
 			Name: "aeropulse_consumer_errors_total",
 			Help: "Total number of NATS JetStream consumer fetch or ack errors.",
+		}),
+		CacheHits: factory.NewCounter(prometheus.CounterOpts{
+			Name: "aeropulse_cache_hits_total",
+			Help: "Total number of Redis cache hits.",
+		}),
+		CacheMisses: factory.NewCounter(prometheus.CounterOpts{
+			Name: "aeropulse_cache_misses_total",
+			Help: "Total number of Redis cache misses.",
 		}),
 	}
 }

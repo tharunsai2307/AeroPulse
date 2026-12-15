@@ -9,6 +9,7 @@ import {
   Database,
   History,
   LayoutDashboard,
+  LogOut,
   Map as MapIcon,
   Radio,
   Search,
@@ -16,7 +17,7 @@ import {
   User,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { fetchAlerts } from '../services/api';
+import { fetchAlerts, logoutUser } from '../services/api';
 import { useAppStore } from '../stores/appStore';
 import { formatRelativeTime } from '../utils/format';
 
@@ -50,6 +51,7 @@ export function AppLayout() {
   const globalSearch = useAppStore((s) => s.globalSearch);
   const setGlobalSearch = useAppStore((s) => s.setGlobalSearch);
   const drones = useAppStore((s) => s.drones);
+  const user = useAppStore((s) => s.user);
 
   const { data: alertsData } = useQuery({
     queryKey: ['alerts-bell'],
@@ -233,10 +235,22 @@ export function AppLayout() {
               )}
             </div>
 
-            {/* Operator Profile */}
+            {/* Operator Profile & Logout */}
             <div className="flex items-center gap-2 rounded border border-space-700 bg-space-850 px-2.5 py-1">
               <User className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="hidden text-xs font-medium text-slate-300 sm:inline">Flight Ops</span>
+              <span className="hidden font-mono text-xs font-medium text-slate-300 sm:inline">
+                {user?.username ?? 'Flight Ops'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void logoutUser().then(() => navigate('/login', { replace: true }));
+                }}
+                title="Sign out"
+                className="ml-1 rounded p-0.5 text-slate-400 hover:text-red-400"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         </header>

@@ -7,9 +7,11 @@ import { DroneDetailsPage } from './pages/DroneDetailsPage';
 import { DroneRegistryPage } from './pages/DroneRegistryPage';
 import { FlightHistoryPage } from './pages/FlightHistoryPage';
 import { LiveFleetPage } from './pages/LiveFleetPage';
+import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemMonitoringPage } from './pages/SystemMonitoringPage';
+import { useAppStore } from './stores/appStore';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,31 +22,35 @@ const queryClient = new QueryClient({
   },
 });
 
-function AppShell() {
+function ProtectedAppShell() {
+  const token = useAppStore((s) => s.token);
   useFleetStream();
 
-  return (
-    <Routes>
-      <Route element={<AppLayout />}>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/fleet" element={<LiveFleetPage />} />
-        <Route path="/registry" element={<DroneRegistryPage />} />
-        <Route path="/drones/:id" element={<DroneDetailsPage />} />
-        <Route path="/history" element={<FlightHistoryPage />} />
-        <Route path="/alerts" element={<AlertsCenterPage />} />
-        <Route path="/monitoring" element={<SystemMonitoringPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
-  );
+  if (!token) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <AppLayout />;
 }
 
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <AppShell />
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<ProtectedAppShell />}>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/fleet" element={<LiveFleetPage />} />
+            <Route path="/registry" element={<DroneRegistryPage />} />
+            <Route path="/drones/:id" element={<DroneDetailsPage />} />
+            <Route path="/history" element={<FlightHistoryPage />} />
+            <Route path="/alerts" element={<AlertsCenterPage />} />
+            <Route path="/monitoring" element={<SystemMonitoringPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
       </BrowserRouter>
     </QueryClientProvider>
   );

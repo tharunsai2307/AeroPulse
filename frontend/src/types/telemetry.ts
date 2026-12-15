@@ -94,3 +94,16 @@ export interface SystemMetricsSnapshot {
   goGoroutines: number;
   processCpuSeconds: number;
 }
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  email: string;
+  role: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  expires_at: string;
+  user: AuthUser;
+}

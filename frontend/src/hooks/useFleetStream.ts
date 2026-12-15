@@ -9,6 +9,7 @@ import { useAppStore } from '../stores/appStore';
  * and settings.allowDevFallback is enabled.
  */
 export function useFleetStream() {
+  const token = useAppStore((s) => s.token);
   const wsBaseUrl = useAppStore((s) => s.settings.wsBaseUrl);
   const allowDevFallback = useAppStore((s) => s.settings.allowDevFallback);
   const setDrones = useAppStore((s) => s.setDrones);
@@ -16,6 +17,7 @@ export function useFleetStream() {
   const pushMetricsSnapshot = useAppStore((s) => s.pushMetricsSnapshot);
 
   useEffect(() => {
+    if (!token) return;
     let ws: WebSocket | null = null;
     let fallbackTimer: number | null = null;
     let reconnectTimer: number | null = null;
@@ -53,7 +55,7 @@ export function useFleetStream() {
       if (disposed) return;
       const cleanBase = wsBaseUrl.replace(/\/$/, '');
       try {
-        ws = new WebSocket(`${cleanBase}/ws/telemetry`);
+        ws = new WebSocket(`${cleanBase}/ws/telemetry?token=${encodeURIComponent(token)}`);
       } catch {
         startFallbackLoop();
         return;
@@ -108,5 +110,5 @@ export function useFleetStream() {
       clearInterval(metricsTimer);
       ws?.close();
     };
-  }, [wsBaseUrl, allowDevFallback, setDrones, setConnectionMode, pushMetricsSnapshot]);
+  }, [token, wsBaseUrl, allowDevFallback, setDrones, setConnectionMode, pushMetricsSnapshot]);
 }
