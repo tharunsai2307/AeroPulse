@@ -97,6 +97,15 @@ func main() {
 
 	liveState := livestate.NewManager(cfg.OfflineTimeout)
 	alertsMgr := alerts.NewManager(pool, cfg.LowBatteryThreshold, m, logger)
+	liveState.SetStatusChangeHandler(func(droneID, flightID, newStatus string, batteryPct float64) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if newStatus == livestate.StatusOffline {
+			alertsMgr.RecordStatusTransition(ctx, droneID, flightID, alerts.AlertTypeDroneOffline, "WARNING", "No telemetry received for >10s", batteryPct)
+		} else if newStatus == livestate.StatusActive {
+			alertsMgr.RecordStatusTransition(ctx, droneID, flightID, alerts.AlertTypeConnectionRestored, "INFO", "Telemetry link restored", batteryPct)
+		}
+	})
 	batchWriter := storage.NewBatchWriter(pool, cfg, m, logger)
 	repo := storage.NewRepository(pool)
 	pipeline := ingestion.NewPipeline(consumer, cfg, liveState, alertsMgr, batchWriter, m, logger)
@@ -128,6 +137,12 @@ func main() {
 	go func() {
 		defer sweeperWG.Done()
 		livestate.StartIntelligenceMonitor(sweeperCtx, pool, liveState, nc, logger)
+	}()
+
+	sweeperWG.Add(1)
+	go func() {
+		defer sweeperWG.Done()
+		liveState.StartRedisSync(sweeperCtx, cacheStore, 250*time.Millisecond)
 	}()
 
 	writerWG.Add(1)

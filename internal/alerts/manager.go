@@ -115,6 +115,21 @@ func (m *Manager) markAlerted(key string) {
 	m.mu.Unlock()
 }
 
+// RecordStatusTransition persists a deduplicated DRONE_OFFLINE or CONNECTION_RESTORED alert.
+func (m *Manager) RecordStatusTransition(ctx context.Context, droneID, flightID, alertType, severity, message string, batteryPct float64) {
+	if m.pool == nil || droneID == "" || flightID == "" {
+		return
+	}
+	_, err := m.pool.Exec(ctx, `
+		INSERT INTO low_battery_alerts (drone_id, flight_id, alert_type, severity, message, battery_pct, triggered_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NOW())
+		ON CONFLICT (drone_id, flight_id, alert_type) DO NOTHING
+	`, droneID, flightID, alertType, severity, message, batteryPct)
+	if err != nil && m.logger != nil {
+		m.logger.Debug("failed to persist status transition alert", slog.String("error", err.Error()))
+	}
+}
+
 // ListAlerts returns persisted alerts ordered by triggered_at DESC with optional drone_id filter.
 func (m *Manager) ListAlerts(ctx context.Context, droneID string, limit, offset int) ([]Alert, int, error) {
 	if limit <= 0 || limit > 500 {

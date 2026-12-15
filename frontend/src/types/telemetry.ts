@@ -115,6 +115,7 @@ export interface HealthResponse {
   dependencies: {
     nats: string;
     timescaledb: string;
+    redis?: string;
   };
   timestamp: string;
 }

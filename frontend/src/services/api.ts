@@ -185,11 +185,19 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse>
     if (useAppStore.getState().settings.allowDevFallback) {
       return {
         status: 'degraded',
-        dependencies: { nats: 'dev-simulator', timescaledb: 'dev-simulator' },
+        dependencies: { nats: 'dev-simulator', timescaledb: 'dev-simulator', redis: 'dev-simulator' },
         timestamp: new Date().toISOString(),
       };
     }
     throw err;
+  }
+}
+
+export async function fetchRustHealth(signal?: AbortSignal): Promise<{ status: string }> {
+  try {
+    return await fetchJson<{ status: string }>('/analytics-health', { signal });
+  } catch {
+    return { status: 'unavailable' };
   }
 }
 

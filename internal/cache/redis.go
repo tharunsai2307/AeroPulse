@@ -109,3 +109,24 @@ func (s *Store) DeleteSession(ctx context.Context, jti string) error {
 	}
 	return s.client.Del(ctx, "aeropulse:session:"+jti).Err()
 }
+
+// HSetBatch pipelines multiple hash field updates in a single round-trip.
+func (s *Store) HSetBatch(ctx context.Context, key string, fields map[string][]byte) error {
+	if s == nil || s.client == nil || len(fields) == 0 {
+		return nil
+	}
+	pipe := s.client.Pipeline()
+	for field, val := range fields {
+		pipe.HSet(ctx, key, field, val)
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// HGetAll retrieves all fields from a Redis hash.
+func (s *Store) HGetAll(ctx context.Context, key string) (map[string]string, error) {
+	if s == nil || s.client == nil {
+		return nil, nil
+	}
+	return s.client.HGetAll(ctx, key).Result()
+}

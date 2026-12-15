@@ -53,6 +53,7 @@ type shard struct {
 type Manager struct {
 	shards         [numShards]shard
 	offlineTimeout time.Duration
+	onStatusChange func(droneID, flightID, newStatus string, batteryPct float64)
 }
 
 // NewManager creates a new live-state manager with the given offline expiration timeout.
@@ -64,6 +65,11 @@ func NewManager(offlineTimeout time.Duration) *Manager {
 		m.shards[i].drones = make(map[string]*DroneState)
 	}
 	return m
+}
+
+// SetStatusChangeHandler registers a callback invoked when a drone transitions between ACTIVE and OFFLINE.
+func (m *Manager) SetStatusChangeHandler(fn func(droneID, flightID, newStatus string, batteryPct float64)) {
+	m.onStatusChange = fn
 }
 
 func (m *Manager) getShard(droneID string) *shard {
@@ -138,6 +144,10 @@ func (m *Manager) Update(pkt telemetry.Packet, receivedAt time.Time) (state Dron
 		existing.FlightID = fmt.Sprintf("%s-flight-%d", pkt.DroneID, existing.flightSeq)
 	}
 
+	if wasOffline && m.onStatusChange != nil {
+		go m.onStatusChange(pkt.DroneID, existing.FlightID, StatusActive, pkt.BatteryPct)
+	}
+
 	if pkt.Model != "" {
 		existing.Model = pkt.Model
 	}
@@ -171,6 +181,9 @@ func (m *Manager) SweepOffline(now time.Time) (activeCount, offlineCount int) {
 		for _, st := range sh.drones {
 			if st.Status == StatusActive && now.Sub(st.LastSeen) > m.offlineTimeout {
 				st.Status = StatusOffline
+				if m.onStatusChange != nil {
+					go m.onStatusChange(st.DroneID, st.FlightID, StatusOffline, st.BatteryPct)
+				}
 			}
 			if st.Status == StatusActive {
 				activeCount++

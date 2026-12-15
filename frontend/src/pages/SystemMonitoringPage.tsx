@@ -4,7 +4,7 @@ import { Activity, Cpu, Database, HardDrive, Layers, Server } from 'lucide-react
 import type { EChartsOption } from 'echarts';
 import { EChartBox } from '../charts/EChartBox';
 import { KpiCard } from '../components/KpiCard';
-import { fetchHealth } from '../services/api';
+import { fetchHealth, fetchRustHealth } from '../services/api';
 import { useAppStore } from '../stores/appStore';
 import { formatBytes, formatDurationMs } from '../utils/format';
 
@@ -16,6 +16,12 @@ export function SystemMonitoringPage() {
     queryKey: ['system-health'],
     queryFn: ({ signal }) => fetchHealth(signal),
     refetchInterval: 3000,
+  });
+
+  const { data: rustHealth } = useQuery({
+    queryKey: ['rust-health'],
+    queryFn: ({ signal }) => fetchRustHealth(signal),
+    refetchInterval: 5000,
   });
 
   const latencyOption: EChartsOption = useMemo(
@@ -177,18 +183,20 @@ export function SystemMonitoringPage() {
           </div>
         </div>
         <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
+          <div className="text-[10px] uppercase text-slate-400">Redis Cache</div>
+          <div className="mt-1 text-sm font-semibold text-emerald-400">
+            {health?.dependencies.redis ?? 'unknown'}
+          </div>
+        </div>
+        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
+          <div className="text-[10px] uppercase text-slate-400">Rust Analytics</div>
+          <div className={`mt-1 text-sm font-semibold ${rustHealth?.status === 'healthy' ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {rustHealth?.status ?? 'checking'}
+          </div>
+        </div>
+        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
           <div className="text-[10px] uppercase text-slate-400">Frontend UI</div>
           <div className="mt-1 text-sm font-semibold text-emerald-400">ok</div>
-        </div>
-        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
-          <div className="text-[10px] uppercase text-slate-400">Consumer Errors</div>
-          <div className="mt-1 text-sm font-semibold text-slate-100">{latest?.consumerErrors ?? 0}</div>
-        </div>
-        <div className="rounded-md border border-space-700 bg-space-900 p-3.5 font-mono text-xs">
-          <div className="text-[10px] uppercase text-slate-400">Process CPU Time</div>
-          <div className="mt-1 text-sm font-semibold text-slate-100">
-            {(latest?.processCpuSeconds ?? 0).toFixed(2)} s
-          </div>
         </div>
       </div>
     </div>
