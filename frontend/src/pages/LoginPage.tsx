@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Compass, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { Compass, Lock, Mail, ShieldCheck, User, Zap } from 'lucide-react';
 import { loginUser, registerUser } from '../services/api';
 import { useAppStore } from '../stores/appStore';
 
@@ -28,6 +28,20 @@ export function LoginPage() {
       navigate('/', { replace: true });
     } catch (err) {
       setError((err as Error).message || 'Authentication failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOneTapLogin = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await loginUser('operator', 'aeropulse123');
+      setAuth(res.token, res.user);
+      navigate('/', { replace: true });
+    } catch (err) {
+      setError((err as Error).message || 'One-tap login failed');
     } finally {
       setLoading(false);
     }
@@ -141,9 +155,19 @@ export function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-4 rounded border border-space-700 bg-space-850 px-3 py-2 font-mono text-[11px] text-slate-400">
-          Default operator: <span className="text-slate-200">operator</span> /{' '}
-          <span className="text-slate-200">aeropulse123</span>
+        <div className="mt-4 space-y-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void handleOneTapLogin()}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded border border-emerald-500/40 bg-emerald-500/15 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+          >
+            <Zap className="h-4 w-4" />
+            {loading ? 'Signing in...' : 'One-Tap Login (Operator)'}
+          </button>
+          <p className="text-center font-mono text-[10px] text-slate-500">
+            Instant JWT sign-in as <span className="text-slate-300">operator</span>
+          </p>
         </div>
       </div>
     </div>
