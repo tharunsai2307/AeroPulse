@@ -4,7 +4,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 echo ============================================================
-echo   Aeropulse - Drone Telemetry Ingestion ^& Storage Engine
+echo   AeroPulse - Autonomous Drone Fleet Intelligence Platform
 echo ============================================================
 echo.
 
@@ -21,26 +21,34 @@ if errorlevel 1 (
 where docker >nul 2>&1
 if errorlevel 1 (
     echo [WARN] Docker is not installed on this machine.
-    where winget >nul 2>&1
-    if not errorlevel 1 (
-        set /p INSTALL_CHOICE="Would you like to install Docker Desktop now via winget? [Y/N]: "
-        if /i "!INSTALL_CHOICE!"=="Y" (
-            echo Installing Docker Desktop...
-            winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements
-            if errorlevel 1 (
-                echo [ERROR] Docker Desktop installation failed. Please install manually from https://www.docker.com/products/docker-desktop/
-                pause
-                exit /b 1
-            )
-            echo.
-            echo [OK] Docker Desktop installed! Please restart your terminal or reboot if prompted, then run start_aeropulse.bat again.
+    echo.
+    echo Choose how to proceed:
+    echo   [1] Launch AeroPulse Web UI in Dev Simulator Mode ^(Node.js, no Docker required^)
+    echo   [2] Install Docker Desktop via winget
+    echo   [3] Exit
+    echo.
+    set /p NO_DOCKER_CHOICE="Enter choice [1/2/3]: "
+
+    if "!NO_DOCKER_CHOICE!"=="1" goto start_frontend_dev
+    if "!NO_DOCKER_CHOICE!"=="2" (
+        where winget >nul 2>&1
+        if errorlevel 1 (
+            echo [ERROR] winget is not available. Download Docker Desktop from: https://www.docker.com/products/docker-desktop/
             pause
-            exit /b 0
+            exit /b 1
         )
+        echo Installing Docker Desktop...
+        winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements
+        if errorlevel 1 (
+            echo [ERROR] Docker Desktop installation failed.
+            pause
+            exit /b 1
+        )
+        echo [OK] Docker Desktop installed! Restart your terminal or reboot if prompted, then re-run start_aeropulse.bat.
+        pause
+        exit /b 0
     )
-    echo [ERROR] Docker Desktop is required. Download it from: https://www.docker.com/products/docker-desktop/
-    pause
-    exit /b 1
+    exit /b 0
 )
 
 docker info >nul 2>&1
@@ -72,7 +80,8 @@ if errorlevel 1 (
 )
 
 :docker_ready
-echo [1/3] Building and starting Aeropulse stack (NATS, TimescaleDB, Server, 100-Drone Simulator, Prometheus)...
+echo [1/3] Building and starting full AeroPulse stack...
+echo       Services: NATS JetStream, TimescaleDB, Go Ingestion, Rust Analytics, 100-Drone Simulator, Frontend, Prometheus
 docker compose up -d --build
 if errorlevel 1 (
     echo [ERROR] Failed to start Docker Compose stack.
@@ -87,7 +96,7 @@ set /a attempts=0
 set /a attempts+=1
 curl -sf http://localhost:8080/health >nul 2>&1
 if not errorlevel 1 goto healthy
-if !attempts! GEQ 30 (
+if !attempts! GEQ 35 (
     echo [WARN] Timed out waiting for /health. Opening endpoints anyway; check logs with: docker compose logs -f
     goto open_urls
 )
@@ -95,7 +104,7 @@ timeout /t 2 /nobreak >nul
 goto wait_health
 
 :healthy
-echo [OK] Aeropulse telemetry-server is healthy!
+echo [OK] AeroPulse backend is healthy!
 
 :open_urls
 echo.
@@ -114,4 +123,28 @@ echo   Prometheus UI : http://localhost:9090
 echo.
 echo Press any key to stream live logs (Ctrl+C to stop viewing logs; containers stay running)...
 pause >nul
-docker compose logs -f telemetry-server drone-simulator
+docker compose logs -f telemetry-server rust-analytics drone-simulator frontend
+exit /b 0
+
+:start_frontend_dev
+echo.
+echo [INFO] Starting AeroPulse Frontend in Dev Simulator Mode...
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js / npm is not installed or not in PATH.
+    pause
+    exit /b 1
+)
+cd /d "%~dp0frontend"
+if not exist "node_modules" (
+    echo Installing frontend dependencies...
+    call npm install
+    if errorlevel 1 (
+        echo [ERROR] npm install failed.
+        pause
+        exit /b 1
+    )
+)
+echo Opening http://localhost:5173 in your default browser...
+start "" "http://localhost:5173"
+call npm run dev
