@@ -1,0 +1,70 @@
+package telemetry
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"time"
+)
+
+// FlightMode represents the current operational phase of a drone.
+type FlightMode string
+
+const (
+	FlightModeIDLE    FlightMode = "IDLE"
+	FlightModeTAKEOFF FlightMode = "TAKEOFF"
+	FlightModeMISSION FlightMode = "MISSION"
+	FlightModeRTL     FlightMode = "RTL"
+)
+
+// Packet represents a single telemetry frame emitted by a drone.
+type Packet struct {
+	DroneID     string     `json:"drone_id"`
+	TimestampNS int64      `json:"timestamp_ns"`
+	Lat         float64    `json:"lat"`
+	Lon         float64    `json:"lon"`
+	AltitudeM   float64    `json:"altitude_m"`
+	VelocityMPS float64    `json:"velocity_mps"`
+	BatteryPct  float64    `json:"battery_pct"`
+	FlightMode  FlightMode `json:"flight_mode"`
+}
+
+// Validate checks that all telemetry fields are present and within physical bounds.
+func (p Packet) Validate() error {
+	if p.DroneID == "" {
+		return errors.New("drone_id is required")
+	}
+	if p.TimestampNS <= 0 {
+		return errors.New("timestamp_ns must be positive")
+	}
+	if !isFinite(p.Lat) || p.Lat < -90 || p.Lat > 90 {
+		return fmt.Errorf("invalid lat: %v", p.Lat)
+	}
+	if !isFinite(p.Lon) || p.Lon < -180 || p.Lon > 180 {
+		return fmt.Errorf("invalid lon: %v", p.Lon)
+	}
+	if !isFinite(p.AltitudeM) || p.AltitudeM < -500 || p.AltitudeM > 50000 {
+		return fmt.Errorf("invalid altitude_m: %v", p.AltitudeM)
+	}
+	if !isFinite(p.VelocityMPS) || p.VelocityMPS < 0 || p.VelocityMPS > 500 {
+		return fmt.Errorf("invalid velocity_mps: %v", p.VelocityMPS)
+	}
+	if !isFinite(p.BatteryPct) || p.BatteryPct < 0 || p.BatteryPct > 100 {
+		return fmt.Errorf("invalid battery_pct: %v", p.BatteryPct)
+	}
+	switch p.FlightMode {
+	case FlightModeIDLE, FlightModeTAKEOFF, FlightModeMISSION, FlightModeRTL:
+	default:
+		return fmt.Errorf("invalid flight_mode: %q", p.FlightMode)
+	}
+	return nil
+}
+
+// EventTime converts TimestampNS into a UTC time.Time.
+func (p Packet) EventTime() time.Time {
+	return time.Unix(0, p.TimestampNS).UTC()
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
