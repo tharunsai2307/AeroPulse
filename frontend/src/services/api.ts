@@ -3,9 +3,12 @@ import type {
   AlertsResponse,
   AuthResponse,
   DroneState,
+  EnvironmentState,
   FlightPathResponse,
   HealthResponse,
+  MissionRecord,
   OperationalAlert,
+  SimulationEvent,
   SystemMetricsSnapshot,
 } from '../types/telemetry';
 import { parsePrometheusMetrics } from '../utils/prometheus';
@@ -205,4 +208,48 @@ export async function fetchSystemMetrics(
     }
     throw err;
   }
+}
+
+export async function fetchMissions(droneId?: string, signal?: AbortSignal): Promise<MissionRecord[]> {
+  const q = droneId ? `?drone_id=${encodeURIComponent(droneId)}` : '';
+  const data = await fetchJson<{ missions: MissionRecord[] }>(`/api/v1/missions${q}`, { signal });
+  return data.missions ?? [];
+}
+
+export async function createMission(
+  drone_id: string,
+  mission_type: string,
+  priority = 'NORMAL',
+): Promise<MissionRecord> {
+  return fetchJson<MissionRecord>('/api/v1/missions', {
+    method: 'POST',
+    body: JSON.stringify({ drone_id, mission_type, priority }),
+  });
+}
+
+export async function fetchSimulationEvents(
+  droneId?: string,
+  signal?: AbortSignal,
+): Promise<SimulationEvent[]> {
+  const q = droneId ? `?drone_id=${encodeURIComponent(droneId)}` : '';
+  const data = await fetchJson<{ events: SimulationEvent[] }>(`/api/v1/events${q}`, { signal });
+  return data.events ?? [];
+}
+
+export async function fetchEnvironment(signal?: AbortSignal): Promise<EnvironmentState> {
+  return fetchJson<EnvironmentState>('/api/v1/environment', { signal });
+}
+
+export async function setEnvironmentPreset(preset: string): Promise<EnvironmentState> {
+  return fetchJson<EnvironmentState>('/api/v1/environment', {
+    method: 'POST',
+    body: JSON.stringify({ preset }),
+  });
+}
+
+export async function injectFault(drone_id: string, fault_type: string): Promise<void> {
+  await fetchJson('/api/v1/simulations/fault', {
+    method: 'POST',
+    body: JSON.stringify({ drone_id, fault_type }),
+  });
 }

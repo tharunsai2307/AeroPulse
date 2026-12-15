@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/aeropulse/drone-telemetry-engine/internal/auth"
 	"github.com/aeropulse/drone-telemetry-engine/internal/cache"
 	"github.com/aeropulse/drone-telemetry-engine/internal/livestate"
+	"github.com/aeropulse/drone-telemetry-engine/internal/simulator"
 	"github.com/aeropulse/drone-telemetry-engine/internal/storage"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
@@ -71,6 +73,12 @@ func NewServer(
 	s.mux.HandleFunc("GET /api/v1/drones/{id}/flight-path", s.requireAuth(s.handleFlightPath))
 	s.mux.HandleFunc("GET /api/v1/alerts", s.requireAuth(s.handleListAlerts))
 	s.mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.requireAuth(s.handleAckAlert))
+	s.mux.HandleFunc("GET /api/v1/missions", s.requireAuth(s.handleListMissions))
+	s.mux.HandleFunc("POST /api/v1/missions", s.requireAuth(s.handleCreateMission))
+	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleListEvents))
+	s.mux.HandleFunc("GET /api/v1/environment", s.requireAuth(s.handleGetEnvironment))
+	s.mux.HandleFunc("POST /api/v1/environment", s.requireAuth(s.handleSetEnvironment))
+	s.mux.HandleFunc("POST /api/v1/simulations/fault", s.requireAuth(s.handleInjectFault))
 	s.mux.HandleFunc("GET /ws/telemetry", s.requireAuth(s.handleTelemetryWS))
 
 	return s
@@ -455,6 +463,221 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"username": claims.Username,
 		"email":    claims.Email,
 		"role":     claims.Role,
+	})
+}
+
+func (s *Server) handleListMissions(w http.ResponseWriter, r *http.Request) {
+	if s.repo == nil || s.repo.Pool() == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"missions": []any{}})
+		return
+	}
+	droneID := r.URL.Query().Get("drone_id")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var rows pgx.Rows
+	var err error
+	if droneID != "" {
+		rows, err = s.repo.Pool().Query(ctx, `
+			SELECT mission_id, drone_id, mission_type, status, priority, start_lat, start_lon, dest_lat, dest_lon, min_altitude_m, max_altitude_m, started_at, completed_at
+			FROM missions WHERE drone_id = $1 ORDER BY created_at DESC LIMIT 100
+		`, droneID)
+	} else {
+		rows, err = s.repo.Pool().Query(ctx, `
+			SELECT mission_id, drone_id, mission_type, status, priority, start_lat, start_lon, dest_lat, dest_lon, min_altitude_m, max_altitude_m, started_at, completed_at
+			FROM missions ORDER BY created_at DESC LIMIT 100
+		`)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to query missions")
+		return
+	}
+	defer rows.Close()
+
+	type missionRow struct {
+		MissionID    string     `json:"mission_id"`
+		DroneID      string     `json:"drone_id"`
+		MissionType  string     `json:"mission_type"`
+		Status       string     `json:"status"`
+		Priority     string     `json:"priority"`
+		StartLat     float64    `json:"start_lat"`
+		StartLon     float64    `json:"start_lon"`
+		DestLat      float64    `json:"dest_lat"`
+		DestLon      float64    `json:"dest_lon"`
+		MinAltitudeM float64    `json:"min_altitude_m"`
+		MaxAltitudeM float64    `json:"max_altitude_m"`
+		StartedAt    time.Time  `json:"started_at"`
+		CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	}
+	list := make([]missionRow, 0)
+	for rows.Next() {
+		var m missionRow
+		if err := rows.Scan(&m.MissionID, &m.DroneID, &m.MissionType, &m.Status, &m.Priority, &m.StartLat, &m.StartLon, &m.DestLat, &m.DestLon, &m.MinAltitudeM, &m.MaxAltitudeM, &m.StartedAt, &m.CompletedAt); err == nil {
+			list = append(list, m)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(list), "missions": list})
+}
+
+func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DroneID     string `json:"drone_id"`
+		MissionType string `json:"mission_type"`
+		Priority    string `json:"priority"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.DroneID == "" {
+		writeError(w, http.StatusBadRequest, "drone_id is required")
+		return
+	}
+
+	var target *livestate.DroneState
+	for _, d := range s.liveState.AllDrones() {
+		if d.DroneID == body.DroneID {
+			copyD := d
+			target = &copyD
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "drone not found")
+		return
+	}
+	if target.BatteryPct < 25.0 || target.MotorHealthPct < 60.0 {
+		writeError(w, http.StatusConflict, fmt.Sprintf("mission feasibility check failed: battery=%.1f%%, motor_health=%.1f%%", target.BatteryPct, target.MotorHealthPct))
+		return
+	}
+
+	rng := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 42))
+	plan := simulator.GenerateMission(body.DroneID, int(time.Now().Unix()%10000), target.Lat, target.Lon, simulator.MissionType(body.MissionType), rng)
+	if body.Priority != "" {
+		plan.Priority = body.Priority
+	}
+
+	wpJSON, _ := json.Marshal(plan.Waypoints)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	if s.repo != nil && s.repo.Pool() != nil {
+		_, err := s.repo.Pool().Exec(ctx, `
+			INSERT INTO missions (mission_id, drone_id, mission_type, status, priority, start_lat, start_lon, dest_lat, dest_lon, waypoints_json, min_altitude_m, max_altitude_m)
+			VALUES ($1, $2, $3, 'ACTIVE', $4, $5, $6, $7, $8, $9, $10, $11)
+		`, plan.MissionID, plan.DroneID, string(plan.MissionType), plan.Priority, plan.StartLat, plan.StartLon, plan.DestLat, plan.DestLon, string(wpJSON), plan.MinAltitudeM, plan.MaxAltitudeM)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist mission")
+			return
+		}
+	}
+
+	if s.natsConn != nil {
+		if raw, err := json.Marshal(plan); err == nil {
+			_ = s.natsConn.Publish("aeropulse.sim.mission", raw)
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, plan)
+}
+
+func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
+	if s.repo == nil || s.repo.Pool() == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+		return
+	}
+	droneID := r.URL.Query().Get("drone_id")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var rows pgx.Rows
+	var err error
+	if droneID != "" {
+		rows, err = s.repo.Pool().Query(ctx, `
+			SELECT id, drone_id, event_type, severity, description, action_taken, occurred_at
+			FROM simulation_events WHERE drone_id = $1 ORDER BY occurred_at DESC LIMIT 100
+		`, droneID)
+	} else {
+		rows, err = s.repo.Pool().Query(ctx, `
+			SELECT id, drone_id, event_type, severity, description, action_taken, occurred_at
+			FROM simulation_events ORDER BY occurred_at DESC LIMIT 100
+		`)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to query simulation events")
+		return
+	}
+	defer rows.Close()
+
+	list := make([]livestate.SimulationEvent, 0)
+	for rows.Next() {
+		var e livestate.SimulationEvent
+		if err := rows.Scan(&e.ID, &e.DroneID, &e.EventType, &e.Severity, &e.Description, &e.ActionTaken, &e.OccurredAt); err == nil {
+			list = append(list, e)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(list), "events": list})
+}
+
+func (s *Server) handleGetEnvironment(w http.ResponseWriter, r *http.Request) {
+	env := simulator.PresetEnvironment("NORMAL")
+	if s.repo != nil && s.repo.Pool() != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		_ = s.repo.Pool().QueryRow(ctx, `
+			SELECT preset, wind_speed_mps, wind_dir_deg, rain_intensity, visibility_m, ambient_temp_c, gps_interference, network_interference
+			FROM environment_state WHERE id = 1
+		`).Scan(&env.Preset, &env.WindSpeedMPS, &env.WindDirDeg, &env.RainIntensity, &env.VisibilityM, &env.AmbientTempC, &env.GPSInterference, &env.NetworkInterference)
+	}
+	writeJSON(w, http.StatusOK, env)
+}
+
+func (s *Server) handleSetEnvironment(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Preset string `json:"preset"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	env := simulator.PresetEnvironment(strings.ToUpper(body.Preset))
+	if s.repo != nil && s.repo.Pool() != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		_, _ = s.repo.Pool().Exec(ctx, `
+			INSERT INTO environment_state (id, preset, wind_speed_mps, wind_dir_deg, rain_intensity, visibility_m, ambient_temp_c, gps_interference, network_interference, updated_at)
+			VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, NOW())
+			ON CONFLICT (id) DO UPDATE SET
+				preset = EXCLUDED.preset,
+				wind_speed_mps = EXCLUDED.wind_speed_mps,
+				wind_dir_deg = EXCLUDED.wind_dir_deg,
+				rain_intensity = EXCLUDED.rain_intensity,
+				visibility_m = EXCLUDED.visibility_m,
+				ambient_temp_c = EXCLUDED.ambient_temp_c,
+				gps_interference = EXCLUDED.gps_interference,
+				network_interference = EXCLUDED.network_interference,
+				updated_at = NOW()
+		`, env.Preset, env.WindSpeedMPS, env.WindDirDeg, env.RainIntensity, env.VisibilityM, env.AmbientTempC, env.GPSInterference, env.NetworkInterference)
+	}
+	if s.natsConn != nil {
+		if raw, err := json.Marshal(env); err == nil {
+			_ = s.natsConn.Publish("aeropulse.sim.environment", raw)
+		}
+	}
+	writeJSON(w, http.StatusOK, env)
+}
+
+func (s *Server) handleInjectFault(w http.ResponseWriter, r *http.Request) {
+	var cmd simulator.FaultCommand
+	if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil || cmd.DroneID == "" || cmd.FaultType == "" {
+		writeError(w, http.StatusBadRequest, "drone_id and fault_type are required")
+		return
+	}
+	if s.natsConn != nil {
+		if raw, err := json.Marshal(cmd); err == nil {
+			_ = s.natsConn.Publish("aeropulse.sim.fault", raw)
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":     "fault_dispatched",
+		"drone_id":   cmd.DroneID,
+		"fault_type": cmd.FaultType,
 	})
 }
 

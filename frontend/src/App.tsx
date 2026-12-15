@@ -8,6 +8,7 @@ import { DroneRegistryPage } from './pages/DroneRegistryPage';
 import { FlightHistoryPage } from './pages/FlightHistoryPage';
 import { LiveFleetPage } from './pages/LiveFleetPage';
 import { LoginPage } from './pages/LoginPage';
+import { MissionsSimPage } from './pages/MissionsSimPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemMonitoringPage } from './pages/SystemMonitoringPage';
@@ -43,6 +44,7 @@ export default function App() {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/fleet" element={<LiveFleetPage />} />
             <Route path="/registry" element={<DroneRegistryPage />} />
+            <Route path="/missions" element={<MissionsSimPage />} />
             <Route path="/drones/:id" element={<DroneDetailsPage />} />
             <Route path="/history" element={<FlightHistoryPage />} />
             <Route path="/alerts" element={<AlertsCenterPage />} />

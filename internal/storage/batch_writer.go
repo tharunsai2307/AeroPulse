@@ -173,16 +173,25 @@ func (w *BatchWriter) copyBatch(ctx context.Context, batch []BatchItem) error {
 	// idempotently into the hypertable to prevent duplicate-key failures on replay.
 	_, err = tx.Exec(ctx, `
 		CREATE TEMP TABLE _telemetry_stage (
-			drone_id     TEXT NOT NULL,
-			ts           TIMESTAMPTZ NOT NULL,
-			timestamp_ns BIGINT NOT NULL,
-			lat          DOUBLE PRECISION NOT NULL,
-			lon          DOUBLE PRECISION NOT NULL,
-			altitude_m   DOUBLE PRECISION NOT NULL,
-			velocity_mps DOUBLE PRECISION NOT NULL,
-			battery_pct  DOUBLE PRECISION NOT NULL,
-			flight_mode  TEXT NOT NULL,
-			received_at  TIMESTAMPTZ NOT NULL
+			drone_id             TEXT NOT NULL,
+			ts                   TIMESTAMPTZ NOT NULL,
+			timestamp_ns         BIGINT NOT NULL,
+			lat                  DOUBLE PRECISION NOT NULL,
+			lon                  DOUBLE PRECISION NOT NULL,
+			altitude_m           DOUBLE PRECISION NOT NULL,
+			velocity_mps         DOUBLE PRECISION NOT NULL,
+			battery_pct          DOUBLE PRECISION NOT NULL,
+			flight_mode          TEXT NOT NULL,
+			received_at          TIMESTAMPTZ NOT NULL,
+			heading_deg          DOUBLE PRECISION NOT NULL,
+			remaining_flight_sec INTEGER NOT NULL,
+			gps_signal_pct       DOUBLE PRECISION NOT NULL,
+			network_signal_pct   DOUBLE PRECISION NOT NULL,
+			motor_health_pct     DOUBLE PRECISION NOT NULL,
+			sensor_health_pct    DOUBLE PRECISION NOT NULL,
+			internal_temp_c      DOUBLE PRECISION NOT NULL,
+			flight_state         TEXT NOT NULL,
+			mission_id           TEXT NOT NULL
 		) ON COMMIT DROP
 	`)
 	if err != nil {
@@ -203,12 +212,23 @@ func (w *BatchWriter) copyBatch(ctx context.Context, batch []BatchItem) error {
 			p.BatteryPct,
 			string(p.FlightMode),
 			item.ReceivedAt.UTC(),
+			p.HeadingDeg,
+			p.RemainingFlightSec,
+			p.GPSSignalPct,
+			p.NetworkSignalPct,
+			p.MotorHealthPct,
+			p.SensorHealthPct,
+			p.InternalTempC,
+			string(p.FlightState),
+			p.MissionID,
 		}
 	}
 
 	cols := []string{
 		"drone_id", "ts", "timestamp_ns", "lat", "lon",
 		"altitude_m", "velocity_mps", "battery_pct", "flight_mode", "received_at",
+		"heading_deg", "remaining_flight_sec", "gps_signal_pct", "network_signal_pct",
+		"motor_health_pct", "sensor_health_pct", "internal_temp_c", "flight_state", "mission_id",
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"_telemetry_stage"}, cols, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("copy into stage: %w", err)
@@ -217,11 +237,15 @@ func (w *BatchWriter) copyBatch(ctx context.Context, batch []BatchItem) error {
 	_, err = tx.Exec(ctx, `
 		INSERT INTO drone_telemetry (
 			drone_id, ts, timestamp_ns, lat, lon,
-			altitude_m, velocity_mps, battery_pct, flight_mode, received_at
+			altitude_m, velocity_mps, battery_pct, flight_mode, received_at,
+			heading_deg, remaining_flight_sec, gps_signal_pct, network_signal_pct,
+			motor_health_pct, sensor_health_pct, internal_temp_c, flight_state, mission_id
 		)
 		SELECT DISTINCT ON (drone_id, ts)
 			drone_id, ts, timestamp_ns, lat, lon,
-			altitude_m, velocity_mps, battery_pct, flight_mode, received_at
+			altitude_m, velocity_mps, battery_pct, flight_mode, received_at,
+			heading_deg, remaining_flight_sec, gps_signal_pct, network_signal_pct,
+			motor_health_pct, sensor_health_pct, internal_temp_c, flight_state, mission_id
 		FROM _telemetry_stage
 		ORDER BY drone_id, ts, received_at DESC
 		ON CONFLICT (drone_id, ts) DO NOTHING

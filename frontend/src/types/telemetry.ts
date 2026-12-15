@@ -3,16 +3,64 @@ export type DroneStatus = 'ACTIVE' | 'OFFLINE';
 
 export interface DroneState {
   drone_id: string;
+  model?: string;
   lat: number;
   lon: number;
   altitude_m: number;
   velocity_mps: number;
+  heading_deg?: number;
   battery_pct: number;
+  remaining_flight_sec?: number;
+  gps_signal_pct?: number;
+  network_signal_pct?: number;
+  motor_health_pct?: number;
+  sensor_health_pct?: number;
+  internal_temp_c?: number;
   flight_mode: FlightMode;
+  flight_state?: string;
+  mission_id?: string;
+  mission_type?: string;
   last_event_ns: number;
   last_seen: string;
   status: DroneStatus;
   flight_id?: string;
+}
+
+export interface MissionRecord {
+  mission_id: string;
+  drone_id: string;
+  mission_type: string;
+  status: string;
+  priority: string;
+  start_lat: number;
+  start_lon: number;
+  dest_lat: number;
+  dest_lon: number;
+  min_altitude_m: number;
+  max_altitude_m: number;
+  started_at: string;
+  completed_at?: string;
+}
+
+export interface SimulationEvent {
+  id: number;
+  drone_id: string;
+  event_type: string;
+  severity: AlertSeverity;
+  description: string;
+  action_taken: string;
+  occurred_at: string;
+}
+
+export interface EnvironmentState {
+  preset: 'NORMAL' | 'CHALLENGING' | 'ADVERSE' | string;
+  wind_speed_mps: number;
+  wind_dir_deg: number;
+  rain_intensity: number;
+  visibility_m: number;
+  ambient_temp_c: number;
+  gps_interference: number;
+  network_interference: number;
 }
 
 export interface FlightPathPoint {

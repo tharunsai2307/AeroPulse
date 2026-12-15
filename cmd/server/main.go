@@ -124,6 +124,12 @@ func main() {
 		})
 	}()
 
+	sweeperWG.Add(1)
+	go func() {
+		defer sweeperWG.Done()
+		livestate.StartIntelligenceMonitor(sweeperCtx, pool, liveState, nc, logger)
+	}()
+
 	writerWG.Add(1)
 	go func() {
 		defer writerWG.Done()
@@ -209,6 +215,7 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	migrations := []string{
 		"001_initial_schema.sql",
 		"002_auth_sharding_indexes.sql",
+		"003_simulation_missions_events.sql",
 	}
 	for _, name := range migrations {
 		sqlBytes, err := os.ReadFile("/app/migrations/" + name)

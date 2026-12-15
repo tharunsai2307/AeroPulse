@@ -62,7 +62,7 @@ func main() {
 		slog.Duration("duration", cfg.Duration),
 	)
 
-	fleet := simulator.NewFleet(cfg, js, logger)
+	fleet := simulator.NewFleet(cfg, nc, js, logger)
 	if err := fleet.Run(ctx); err != nil {
 		logger.Error("simulator exited with error", slog.String("error", err.Error()))
 		os.Exit(1)

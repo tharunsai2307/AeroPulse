@@ -19,18 +19,29 @@ const (
 
 // DroneState represents the latest known state of a single drone.
 type DroneState struct {
-	DroneID     string               `json:"drone_id"`
-	Lat         float64              `json:"lat"`
-	Lon         float64              `json:"lon"`
-	AltitudeM   float64              `json:"altitude_m"`
-	VelocityMPS float64              `json:"velocity_mps"`
-	BatteryPct  float64              `json:"battery_pct"`
-	FlightMode  telemetry.FlightMode `json:"flight_mode"`
-	LastEventNS int64                `json:"last_event_ns"`
-	LastSeen    time.Time            `json:"last_seen"`
-	Status      string               `json:"status"`
-	FlightID    string               `json:"flight_id,omitempty"`
-	flightSeq   uint64
+	DroneID            string                `json:"drone_id"`
+	Model              string                `json:"model,omitempty"`
+	Lat                float64               `json:"lat"`
+	Lon                float64               `json:"lon"`
+	AltitudeM          float64               `json:"altitude_m"`
+	VelocityMPS        float64               `json:"velocity_mps"`
+	HeadingDeg         float64               `json:"heading_deg"`
+	BatteryPct         float64               `json:"battery_pct"`
+	RemainingFlightSec int                   `json:"remaining_flight_sec"`
+	GPSSignalPct       float64               `json:"gps_signal_pct"`
+	NetworkSignalPct   float64               `json:"network_signal_pct"`
+	MotorHealthPct     float64               `json:"motor_health_pct"`
+	SensorHealthPct    float64               `json:"sensor_health_pct"`
+	InternalTempC      float64               `json:"internal_temp_c"`
+	FlightMode         telemetry.FlightMode  `json:"flight_mode"`
+	FlightState        telemetry.FlightState `json:"flight_state,omitempty"`
+	MissionID          string                `json:"mission_id,omitempty"`
+	MissionType        string                `json:"mission_type,omitempty"`
+	LastEventNS        int64                 `json:"last_event_ns"`
+	LastSeen           time.Time             `json:"last_seen"`
+	Status             string                `json:"status"`
+	FlightID           string                `json:"flight_id,omitempty"`
+	flightSeq          uint64
 }
 
 type shard struct {
@@ -72,18 +83,29 @@ func (m *Manager) Update(pkt telemetry.Packet, receivedAt time.Time) (state Dron
 	existing, ok := sh.drones[pkt.DroneID]
 	if !ok {
 		st := &DroneState{
-			DroneID:     pkt.DroneID,
-			Lat:         pkt.Lat,
-			Lon:         pkt.Lon,
-			AltitudeM:   pkt.AltitudeM,
-			VelocityMPS: pkt.VelocityMPS,
-			BatteryPct:  pkt.BatteryPct,
-			FlightMode:  pkt.FlightMode,
-			LastEventNS: pkt.TimestampNS,
-			LastSeen:    receivedAt,
-			Status:      StatusActive,
-			flightSeq:   1,
-			FlightID:    fmt.Sprintf("%s-flight-1", pkt.DroneID),
+			DroneID:            pkt.DroneID,
+			Model:              pkt.Model,
+			Lat:                pkt.Lat,
+			Lon:                pkt.Lon,
+			AltitudeM:          pkt.AltitudeM,
+			VelocityMPS:        pkt.VelocityMPS,
+			HeadingDeg:         pkt.HeadingDeg,
+			BatteryPct:         pkt.BatteryPct,
+			RemainingFlightSec: pkt.RemainingFlightSec,
+			GPSSignalPct:       pkt.GPSSignalPct,
+			NetworkSignalPct:   pkt.NetworkSignalPct,
+			MotorHealthPct:     pkt.MotorHealthPct,
+			SensorHealthPct:    pkt.SensorHealthPct,
+			InternalTempC:      pkt.InternalTempC,
+			FlightMode:         pkt.FlightMode,
+			FlightState:        pkt.FlightState,
+			MissionID:          pkt.MissionID,
+			MissionType:        pkt.MissionType,
+			LastEventNS:        pkt.TimestampNS,
+			LastSeen:           receivedAt,
+			Status:             StatusActive,
+			flightSeq:          1,
+			FlightID:           fmt.Sprintf("%s-flight-1", pkt.DroneID),
 		}
 		sh.drones[pkt.DroneID] = st
 		return *st, false
@@ -116,12 +138,25 @@ func (m *Manager) Update(pkt telemetry.Packet, receivedAt time.Time) (state Dron
 		existing.FlightID = fmt.Sprintf("%s-flight-%d", pkt.DroneID, existing.flightSeq)
 	}
 
+	if pkt.Model != "" {
+		existing.Model = pkt.Model
+	}
 	existing.Lat = pkt.Lat
 	existing.Lon = pkt.Lon
 	existing.AltitudeM = pkt.AltitudeM
 	existing.VelocityMPS = pkt.VelocityMPS
+	existing.HeadingDeg = pkt.HeadingDeg
 	existing.BatteryPct = pkt.BatteryPct
+	existing.RemainingFlightSec = pkt.RemainingFlightSec
+	existing.GPSSignalPct = pkt.GPSSignalPct
+	existing.NetworkSignalPct = pkt.NetworkSignalPct
+	existing.MotorHealthPct = pkt.MotorHealthPct
+	existing.SensorHealthPct = pkt.SensorHealthPct
+	existing.InternalTempC = pkt.InternalTempC
 	existing.FlightMode = pkt.FlightMode
+	existing.FlightState = pkt.FlightState
+	existing.MissionID = pkt.MissionID
+	existing.MissionType = pkt.MissionType
 	existing.LastEventNS = pkt.TimestampNS
 
 	return *existing, false

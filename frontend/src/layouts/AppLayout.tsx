@@ -25,6 +25,7 @@ const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/fleet', label: 'Live Fleet', icon: MapIcon },
   { to: '/registry', label: 'Drone Registry', icon: Database },
+  { to: '/missions', label: 'Missions & Sim', icon: Compass },
   { to: '/history', label: 'Flight History', icon: History },
   { to: '/alerts', label: 'Alerts Center', icon: AlertTriangle },
   { to: '/monitoring', label: 'System Monitoring', icon: Activity },
@@ -34,6 +35,7 @@ const NAV_ITEMS = [
 const PAGE_TITLES: Array<{ match: string; title: string }> = [
   { match: '/fleet', title: 'Live Fleet Operations Map' },
   { match: '/registry', title: 'Drone Fleet Registry' },
+  { match: '/missions', title: 'Missions & Simulation Control' },
   { match: '/drones/', title: 'Drone Telemetry Details' },
   { match: '/history', title: 'Historical Flight Explorer' },
   { match: '/alerts', title: 'Operational Alerts Center' },

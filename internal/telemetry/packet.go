@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// FlightMode represents the current operational phase of a drone.
+// FlightMode represents the high-level operational mode (preserved for API compatibility).
 type FlightMode string
 
 const (
@@ -17,16 +17,44 @@ const (
 	FlightModeRTL     FlightMode = "RTL"
 )
 
-// Packet represents a single telemetry frame emitted by a drone.
+// FlightState represents the detailed 11-state autonomous flight lifecycle.
+type FlightState string
+
+const (
+	StateGrounded         FlightState = "GROUNDED"
+	StatePreflightCheck   FlightState = "PREFLIGHT_CHECK"
+	StateTakingOff        FlightState = "TAKING_OFF"
+	StateClimbing         FlightState = "CLIMBING"
+	StateCruising         FlightState = "CRUISING"
+	StateHovering         FlightState = "HOVERING"
+	StateMissionExecution FlightState = "MISSION_EXECUTION"
+	StateReturningHome    FlightState = "RETURNING_HOME"
+	StateLanding          FlightState = "LANDING"
+	StateCharging         FlightState = "CHARGING"
+	StateEmergency        FlightState = "EMERGENCY"
+)
+
+// Packet represents a single telemetry frame emitted by a drone at 10 Hz.
 type Packet struct {
-	DroneID     string     `json:"drone_id"`
-	TimestampNS int64      `json:"timestamp_ns"`
-	Lat         float64    `json:"lat"`
-	Lon         float64    `json:"lon"`
-	AltitudeM   float64    `json:"altitude_m"`
-	VelocityMPS float64    `json:"velocity_mps"`
-	BatteryPct  float64    `json:"battery_pct"`
-	FlightMode  FlightMode `json:"flight_mode"`
+	DroneID            string      `json:"drone_id"`
+	Model              string      `json:"model,omitempty"`
+	TimestampNS        int64       `json:"timestamp_ns"`
+	Lat                float64     `json:"lat"`
+	Lon                float64     `json:"lon"`
+	AltitudeM          float64     `json:"altitude_m"`
+	VelocityMPS        float64     `json:"velocity_mps"`
+	HeadingDeg         float64     `json:"heading_deg"`
+	BatteryPct         float64     `json:"battery_pct"`
+	RemainingFlightSec int         `json:"remaining_flight_sec"`
+	GPSSignalPct       float64     `json:"gps_signal_pct"`
+	NetworkSignalPct   float64     `json:"network_signal_pct"`
+	MotorHealthPct     float64     `json:"motor_health_pct"`
+	SensorHealthPct    float64     `json:"sensor_health_pct"`
+	InternalTempC      float64     `json:"internal_temp_c"`
+	FlightMode         FlightMode  `json:"flight_mode"`
+	FlightState        FlightState `json:"flight_state,omitempty"`
+	MissionID          string      `json:"mission_id,omitempty"`
+	MissionType        string      `json:"mission_type,omitempty"`
 }
 
 // Validate checks that all telemetry fields are present and within physical bounds.

@@ -134,8 +134,18 @@ export function DroneDetailsPage() {
           <div>
             <div className="flex items-center gap-2.5">
               <span className="font-mono text-base font-semibold text-cyan-300">{drone.drone_id}</span>
+              {drone.model && (
+                <span className="rounded border border-space-700 bg-space-850 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                  {drone.model}
+                </span>
+              )}
               <DroneStatusBadge status={drone.status} critical={isCriticalBattery(drone, threshold)} />
               <FlightModeBadge mode={drone.flight_mode} />
+              {drone.flight_state && (
+                <span className="rounded border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 font-mono text-[10px] text-blue-300">
+                  {drone.flight_state}
+                </span>
+              )}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-slate-400">
               {formatCoords(drone.lat, drone.lon)} · Last telemetry {formatRelativeTime(drone.last_seen)}
@@ -153,14 +163,37 @@ export function DroneDetailsPage() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
-          label="Battery Level"
+          label="Battery / Remaining"
           value={`${drone.battery_pct.toFixed(1)}%`}
+          subtext={
+            drone.remaining_flight_sec
+              ? `~${Math.floor(drone.remaining_flight_sec / 60)}m ${drone.remaining_flight_sec % 60}s est.`
+              : undefined
+          }
           icon={Battery}
           accent={drone.battery_pct < threshold ? 'red' : 'green'}
         />
-        <KpiCard label="Altitude" value={`${drone.altitude_m.toFixed(1)} m`} icon={Mountain} accent="cyan" />
-        <KpiCard label="Ground Velocity" value={`${drone.velocity_mps.toFixed(1)} m/s`} icon={Gauge} accent="blue" />
-        <KpiCard label="Flight Session" value={drone.flight_id ?? 'N/A'} icon={Navigation} accent="slate" />
+        <KpiCard
+          label="Altitude / Heading"
+          value={`${drone.altitude_m.toFixed(1)} m`}
+          subtext={`Heading ${(drone.heading_deg ?? 0).toFixed(0)}°`}
+          icon={Mountain}
+          accent="cyan"
+        />
+        <KpiCard
+          label="Velocity / Temp"
+          value={`${drone.velocity_mps.toFixed(1)} m/s`}
+          subtext={`Internal ${(drone.internal_temp_c ?? 25).toFixed(1)}°C`}
+          icon={Gauge}
+          accent="blue"
+        />
+        <KpiCard
+          label="Link & Health"
+          value={`GPS ${(drone.gps_signal_pct ?? 100).toFixed(0)}% · Net ${(drone.network_signal_pct ?? 100).toFixed(0)}%`}
+          subtext={`Motor ${(drone.motor_health_pct ?? 100).toFixed(0)}% · Sensor ${(drone.sensor_health_pct ?? 100).toFixed(0)}%`}
+          icon={Navigation}
+          accent="slate"
+        />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">

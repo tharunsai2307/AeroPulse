@@ -29,6 +29,11 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
+// Pool returns the underlying pgxpool.Pool.
+func (r *Repository) Pool() *pgxpool.Pool {
+	return r.pool
+}
+
 // Ping verifies database connectivity.
 func (r *Repository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
